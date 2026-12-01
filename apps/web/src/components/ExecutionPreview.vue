@@ -79,10 +79,18 @@ const failed = computed(() => props.steps.some((s) => s.status === 'failed'));
             </details>
           </div>
         </section>
-        <p v-if="!p.chat.length && !p.saved.length && !p.emails.length" class="card p-4 text-[13px] text-muted">Nothing was sent or saved in this run.</p>
+        <p v-if="!p.chat.length && !p.saved.length && !p.emails.length && !p.emailStepsNotRecorded.length" class="card p-4 text-[13px] text-muted">Nothing was sent or saved in this run.</p>
       </div>
     </div>
 
+    <section v-if="p.emailStepsNotRecorded.length" class="card p-4">
+      <h2 class="section-title">Emails sent</h2>
+      <p class="text-[13px] text-muted mt-1.5">
+        {{ p.emailStepsNotRecorded.length === 1 ? 'An email step ran' : `${p.emailStepsNotRecorded.length} email steps ran` }}
+        ({{ p.emailStepsNotRecorded.join(', ') }}), but this run is from before email previews were added, so no copy of the email was kept.
+        Newer runs show each email here as it was sent. To see one now, use <b>Test run</b> with Safe test on.
+      </p>
+    </section>
     <section v-if="p.emails.length" class="card p-4 space-y-3">
       <div class="flex items-center justify-between gap-2">
         <h2 class="section-title">Emails sent ({{ p.emails.length }})</h2>

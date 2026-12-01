@@ -52,6 +52,8 @@ export interface RunPreview {
   chat: PreviewChatLine[];
   saved: PreviewSaved[];
   emails: PreviewEmail[];
+  /** Email steps that ran but kept no copy of the email (runs from before the Preview update). */
+  emailStepsNotRecorded: string[];
 }
 
 type Json = Record<string, unknown>;
@@ -259,8 +261,10 @@ export function buildRunPreview(exec: Pick<Execution, 'status' | 'duration' | 'e
 
   // Emails sent (Gmail Send), as they went out.
   const emails: PreviewEmail[] = [];
+  const emailStepsNotRecorded: string[] = [];
   for (const s of steps) {
     if (s.status !== 'success' || s.nodeType !== 'comm.gmailSend') continue;
+    if (!outputsOf(s)?.preview) { emailStepsNotRecorded.push(s.nodeName); continue; }
     for (const m of outputsOf(s)?.preview ?? []) {
       emails.push({ step: s.nodeName, from: str(m.from), to: str(m.to), ...(str(m.meantFor) ? { meantFor: str(m.meantFor) } : {}), cc: str(m.cc), bcc: str(m.bcc),
         subject: str(m.subject), html: m.html === true, body: str(m.body) });
@@ -289,5 +293,5 @@ export function buildRunPreview(exec: Pick<Execution, 'status' | 'duration' | 'e
   if (failed) parts.push(`It stopped at “${failed.nodeName}”: ${failed.error?.message ?? exec.errorSummary ?? 'an error'}.`);
   else if (!['success', 'failed', 'cancelled'].includes(exec.status)) parts.push('Still running…');
 
-  return { headline: parts.join(' ') || 'The run finished.', detail, steps: list, skipped, chat, saved, emails };
+  return { headline: parts.join(' ') || 'The run finished.', detail, steps: list, skipped, chat, saved, emails, emailStepsNotRecorded };
 }

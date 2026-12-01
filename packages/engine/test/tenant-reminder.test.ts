@@ -130,6 +130,10 @@ describe('Tenant Reminder (PMS) workflow file', () => {
     // Execution Preview tab (1 Dec 2026): every email as sent, to whom, with the door passcode hidden.
     const preview = buildRunPreview({ status: 'success', duration: 35100, errorSummary: null }, r.steps);
     expect(preview.emails).toHaveLength(10);
+    expect(preview.emailStepsNotRecorded).toEqual([]);
+    // A run from before the update (no “preview” kept) says so instead of showing nothing.
+    const old = r.steps.map((s) => (s.nodeType === 'comm.gmailSend' && s.outputData && typeof s.outputData === 'object' ? { ...s, outputData: { main: (s.outputData as any).main } } : s));
+    expect(buildRunPreview({ status: 'success', duration: 1, errorSummary: null }, old).emailStepsNotRecorded.length).toBeGreaterThan(0);
     const welcome = preview.emails.find((m) => m.subject.includes('Welcome'))!;
     expect(welcome).toMatchObject({ to: 'nurul@example.com', from: 'Widebed <noreply@widebed.com>' });
     expect(welcome.cc).toContain('admin@widebed.com');
