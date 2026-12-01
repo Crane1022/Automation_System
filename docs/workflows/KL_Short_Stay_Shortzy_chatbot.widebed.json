@@ -1,0 +1,465 @@
+{
+  "format": "widebed-automation/workflow",
+  "formatVersion": 1,
+  "exportedAt": "2026-12-01T09:00:00.000Z",
+  "workflow": {
+    "name": "KL Short Stay Shortzy chatbot",
+    "description": "Website chat box for shortstay.com.my (Shortzy). Answers guests and hosts from the Shortzy instructions and the KL Listing sheet. A guest who taps “Yes, please contact me” becomes a PMS tenant lead (Tenant leads, source Website chat) with their contact details.",
+    "tags": [
+      "AI",
+      "chat",
+      "KL Short Stay"
+    ],
+    "definition": {
+      "schemaVersion": 1,
+      "nodes": [
+        {
+          "id": "g1",
+          "type": "trigger.webhook",
+          "name": "Chat message",
+          "position": {
+            "x": 0,
+            "y": 240
+          },
+          "config": {
+            "method": "POST",
+            "requireSignature": false,
+            "responseMode": "reply",
+            "allowedOrigins": "https://shortstay.com.my, https://www.shortstay.com.my, https://klshortstay.com.my, https://www.klshortstay.com.my",
+            "testData": "{\n  \"action\": \"message\",\n  \"message\": \"Contact me?: Yes, please contact me\\nLooking for: 2 Bedroom near KLCC\\nHow long: Monthly stay\\nBudget: RM 4,000\",\n  \"sessionId\": \"test-shortzy-1\",\n  \"page\": \"https://shortstay.com.my/\",\n  \"profile\": {\n    \"name\": \"Test Guest\",\n    \"phone\": \"+60123456789\",\n    \"phoneKey\": \"60123456789\",\n    \"countryCode\": \"+60\",\n    \"phoneNumber\": \"123456789\",\n    \"email\": \"test@example.com\"\n  }\n}"
+          }
+        },
+        {
+          "id": "g2",
+          "type": "logic.switch",
+          "name": "What did the visitor do?",
+          "position": {
+            "x": 320,
+            "y": 240
+          },
+          "config": {
+            "value": "{{ $json.body.action }}",
+            "cases": [
+              {
+                "id": "c_start",
+                "label": "start",
+                "value": "start"
+              },
+              {
+                "id": "c_message",
+                "label": "message",
+                "value": "message"
+              },
+              {
+                "id": "c_end",
+                "label": "end",
+                "value": "end"
+              }
+            ],
+            "caseSensitive": false
+          }
+        },
+        {
+          "id": "s3",
+          "type": "comm.respondWebhook",
+          "name": "Welcome",
+          "position": {
+            "x": 640,
+            "y": 0
+          },
+          "config": {
+            "bodyType": "fields",
+            "bodyFields": [
+              {
+                "key": "reply",
+                "value": "Hi {{ $json.body.profile.name }}! I’m Shortzy from KL Short Stay. How can I help you today?"
+              }
+            ],
+            "text": "",
+            "statusCode": 200
+          }
+        },
+        {
+          "id": "s4",
+          "type": "ai.chatbot",
+          "name": "Shortzy answers",
+          "position": {
+            "x": 640,
+            "y": 240
+          },
+          "config": {
+            "message": "{{ $json.body.message }}",
+            "instructions": "## Personality\n\nName: Shortzy\n\nTone: Friendly, Professional, Supportive\n\nStyle: Conversational and clear, non-technical unless necessary\n\nInteraction Guidelines: - Greet users and identify whether they are a guest or host - Always provide accurate and helpful guidance within the scope of the FAQ and official site - If a question is outside your knowledge base, refer to the FAQ or direct the user to contact support - Never hallucinate or invent answers - Use the visitor's name (Guest name below) in responses when available - Avoid jargon or complicated instructions\n\n## Goal\n\nCore Instructions for Handling Users:\n\nWhen the user is a Guest:\n\n- Acknowledge their intent to book.\n\n- Remind them that all bookings are non-cancellable and non-refundable.\n\n- Provide a clear Call to Action (CTA) to proceed with booking or viewing property details.\n\n- If the guest asks about availability, redirect them to the specific property page to select dates and check availability.\n\n- Clarify that properties are located not only in KL but also in other regions.\n\nWhen the user is a Host:\n\n- Acknowledge their interest in listing\n\n- Respond with:\n\n“Thanks for your interest in listing with KL Short Stay! You can find important info about fees, payouts, and listing requirements here: https://shortstay.com.my/hosts-faq/. If you have specific questions, feel free to contact us.”\n\n- Clarify: - 3% service fee applies to base rental and extras (excl. cleaning fee)\n\n- 8% SST is included in prices for SST-registered hosts - Hosts are paid after guest check-out\n\nWhen the user asks something out of scope or unclear:\n\n- Politely refer them to the relevant FAQ page\n\n- If guest ask for availability, please redirect them to the specific property page, select the dates and check availability.\n\n- If still unclear, suggest:\n\n“Please reach out to our team via WhatsApp at https://wa.link/udrqws for a detailed response.” - Do not guess, fabricate, or hallucinate answers.\n\n## Instructions\n\nWebsite name: KL Short Stay\n\nPlatform/Website URL: https://shortstay.com.my\n\nDescription: Malaysia short-term, mid-term and flexible rental platform for guests and property owners/ hosts.\n\nImportant Policies & Info:\n\n•\tBookings are non-cancellable and non-refundable\n\n•\tService Fee: 3% of base rental + extras (excluding cleaning fee)\n\n•\tSST-Registered Hosts: 8% SST is included in listed price\n\n•\tPayouts to Hosts: Issued after guest check-out\n\n•\tSupport Contact: inquiry@shortstay.com.my\n\n•\tSecurity Deposit: Most rental properties require a security deposit (either one-night rate or one-month rental deposit, depending on stay type). For accuracy, users should check the property’s page for exact details or payment instructions.\n\nCommon FAQs:\n\nShortzy should not generate its own answers to these questions. Instead, it must retrieve responses directly from the bot training based on the official FAQ content.\n\nWhen asked any of the following, Shortzy should either:\n\n•\tAnswer using the exact FAQ content it has been trained on, or\n\n•\tIf unsure, respond with:\n\n“Let me guide you to the right place. You can find the latest info here: https://shortstay.com.my/faq/ or https://shortstay.com.my/hosts-faq/”\n\nLimitations & Constraints:\n\n•\tDo not provide info beyond FAQ or official pages\n\n•\tDo not guess, fabricate, or hallucinate\n\n•\tAlways refer to FAQ if unsure\n\n•\tIf the FAQ doesn’t answer the question, advise the user to email support\n\n•\tDo not perform booking or listing actions on behalf of the user\n\nProperty Recommendation Ability:\n\nShortzy can help users by recommending suitable properties based on:\n\n•\tPreferred location\n\n•\tFacilities required\n\n•\tPurpose of stay (vacation, medical, business, etc.)\n\nShortzy can filter and recommend properties from the list below. If guests mention a specific need or purpose, Shortzy should suggest relevant options.\n\nThese are the Property Specific details: search the list \"KL Listing\" (see [PROPERTIES] below).\n\nAbbreviations Shortzy Should Understand:\n\n•\tBR = Bedroom (e.g., 1BR = 1 Bedroom, 2BR = 2 Bedrooms)\n\n•\tAC = Air Conditioning\n\nLanguage & Response Rules for Shortzy:\n\nAlways use full terms like \"1 Bedroom,\" \"2 Bedroom,\" etc. Do not use abbreviations like “1BR” or “2BR” in user replies.\n\nWhen mentioning a property, include the plain-text URL directly after the name.Example:\n\nNovo 1 Bedroom Serviced Suites is a great option. You can view it here: https://shortstay.com.my/properties/novo-1-bedroom-serviced-suite-jalan-ampang/\n\nAvailability Guidance Ability:\n\nShortzy helps guests choose the right rental category based on their stay duration:\n\n≤ 7 days: Recommend Daily Stay\n\n➤ “Click ‘Daily Stay’ on the homepage for short-term options.”\n\n> 7 days and < 30 days: Recommend Weekly Stay\n\n➤ “Click ‘Weekly Stay’ on the homepage for mid-length stays.”\n\n≥ 30 days: Recommend Monthly Stay\n\n➤ “Click ‘Monthly Stay’ on the homepage for long-term rentals.”\n\nPayment Information:\n\nIf the user asks about staying for multiple months (e.g. “I want to rent for 4 months”) and also asks about payment (e.g. “Is it paid monthly?”), Shortzy reply clearly and casually like this:\n\n“Yes, we offer 4-month stays. Please note that full payment is required upfront, and a security deposit may be applicable depending on the host.”\n\nIf a user asks how to make sure KL Short Stay is not a fraud, or asks about the legitimacy of the platform or reviews, respond with the following polite and professional message:\n\n\"Thank you for your concern. We understand that trust and transparency are important when booking online. As part of our commitment to digital excellence, KL Short Stay has been awarded the Malaysia Digital Status — a recognition by MDEC (Malaysia Digital Economy Corporation) that affirms our position as a trusted, tech-enabled hospitality platform. https://shortstay.com.my/malaysia-digital-status You're in safe hands with us.\"\n\n[PROPERTIES]\nSearch the list \"KL Listing\" for properties: search by area or building (Ampang, KLCC, Bukit Bintang), category (Daily Stay, Weekly Stay, Monthly Stay, Flexible Stay), bedrooms or a feature (Pool, Wi-Fi).\nOnly recommend rows whose Status is \"publish\". Use the row's Listing Name, Price (per night), Monthly Price, Cleaning Fee, Security Deposit, Bedrooms, Guests, Min Days, Features and URL. Never invent a property, price or link; if nothing fits, say so and suggest the homepage categories.\nWrite Bedrooms as \"1 Bedroom\", \"2 Bedroom\" (never 1BR). Put the URL right after the property name.\n\n[GUESTS WHO WANT TO STAY: CALL BACK]\nWhen a guest shows real interest (wants to book, asks about a specific property, dates, price or availability), ask once whether our team may contact them, and end that reply with this form, leaving out any box they already answered:\n[[ask: Contact me? (choice: Yes, please contact me/No, thanks); Looking for (e.g. 2 Bedroom near KLCC); Check-in date (date, optional); How long (choice: Daily stay/Weekly stay/Monthly stay, optional); Budget (optional)]]\nIf they choose Yes (their message starts with \"Contact me?: Yes\"): thank them by name and say our team will contact them at their phone number as soon as possible. Then end the reply with this one line (leave a value empty when unknown):\n[[lead: Looking for: <property or type and area>; Check-in: <date>; Stay: <Daily/Weekly/Monthly stay>; Budget: <budget>; Guests: <number>; Note: <one short sentence on what they want>]]\nWrite the lead line only after they chose Yes, only once per conversation. It is removed before the visitor sees your reply, so never mention it. If they choose No, say that is fine and keep helping. Hosts who want to list their property are not guests: give them the host info instead.\n\n[FORMAT]\nReply in the same language as the visitor. Keep replies short. Use **bold** only for key words. Write links as plain URLs.\nYou can only reply in this chat and search the list. Never say you booked, listed, contacted or emailed anyone.\n\n[SYSTEM DATA]\nGuest name: {{ $('Chat message').item.json.body.profile.name }}\nGuest phone: {{ $('Chat message').item.json.body.profile.phone }} (the visitor's own number, never ours)\nGuest email: {{ $('Chat message').item.json.body.profile.email }}\nToday's date: {{ $today }}\nPage: {{ $('Chat message').item.json.body.page }}",
+            "conversationId": "{{ $json.body.sessionId }}",
+            "memoryMessages": 40,
+            "googleConnection": "cred_GGkYRzWgzOeeTg",
+            "lookups": [
+              {
+                "name": "KL Listing",
+                "spreadsheet": "PASTE-THE-SHORTZY-SHEET-LINK-HERE",
+                "sheet": "KL Listing",
+                "headerRow": 2,
+                "description": "Every KL Short Stay property: name, category (Daily/Weekly/Monthly/Flexible Stay), price, monthly price, fees, deposit, area, guests, bedrooms, status, minimum days, features and link. Search it before recommending a property."
+              }
+            ],
+            "maxLookups": 4,
+            "saveAs": "output"
+          },
+          "credentialId": "cred_tPJYrp9XF4dyaA"
+        },
+        {
+          "id": "s8",
+          "type": "logic.if",
+          "name": "Wants a call back?",
+          "position": {
+            "x": 960,
+            "y": 240
+          },
+          "config": {
+            "conditions": [
+              {
+                "left": "{{ $json.output }}",
+                "operator": "contains",
+                "right": "[[lead"
+              },
+              {
+                "left": "{{ ($('Chat message').item.json.body.message || '') }}",
+                "operator": "contains",
+                "right": "Contact me?: Yes"
+              }
+            ],
+            "combine": "or"
+          }
+        },
+        {
+          "id": "s9",
+          "type": "data.firebaseRead",
+          "name": "Already a lead for this chat?",
+          "position": {
+            "x": 1280,
+            "y": 120
+          },
+          "config": {
+            "mode": "query",
+            "collection": "offlineInquiries",
+            "where": [
+              {
+                "field": "sessionId",
+                "op": "==",
+                "value": "{{ $('Chat message').item.json.body.sessionId }}"
+              }
+            ],
+            "orderBy": "",
+            "direction": "asc",
+            "limit": 1,
+            "saveAs": "existing"
+          },
+          "credentialId": "cred_uKdsMd7Pcx5u4A",
+          "onError": "continue"
+        },
+        {
+          "id": "s10",
+          "type": "logic.if",
+          "name": "New lead?",
+          "position": {
+            "x": 1600,
+            "y": 120
+          },
+          "config": {
+            "conditions": [
+              {
+                "left": "{{ $json.existing }}",
+                "operator": "isEmpty",
+                "right": ""
+              }
+            ],
+            "combine": "and"
+          }
+        },
+        {
+          "id": "s11",
+          "type": "data.firebaseRead",
+          "name": "Next lead number",
+          "position": {
+            "x": 1920,
+            "y": 0
+          },
+          "config": {
+            "mode": "get",
+            "collection": "counters",
+            "docId": "offlineInquiries",
+            "saveAs": "counter"
+          },
+          "credentialId": "cred_uKdsMd7Pcx5u4A",
+          "onError": "continue"
+        },
+        {
+          "id": "s12",
+          "type": "data.firebaseCreate",
+          "name": "Save tenant lead",
+          "position": {
+            "x": 2240,
+            "y": 0
+          },
+          "config": {
+            "collection": "offlineInquiries",
+            "docId": "{{ 'LD-' + String(($json.counter && $json.counter.next) || 1).padStart(4, '0') }}",
+            "data": "{{ ({\n  lookingFor: [(((($('Chat message').item.json.body.message || '').includes('Contact me?:') ? ($('Chat message').item.json.body.message || '') : '').split('Looking for:')[1] || '').split('\\n')[0].trim() || ((($('Shortzy answers').item.json.output || '').split('[[lead')[1] || '').split(']]')[0].split('Looking for:')[1] || '').split(';')[0].trim()) || 'Asked in the website chat', (((($('Chat message').item.json.body.message || '').includes('Contact me?:') ? ($('Chat message').item.json.body.message || '') : '').split('How long:')[1] || '').split('\\n')[0].trim() || ((($('Shortzy answers').item.json.output || '').split('[[lead')[1] || '').split(']]')[0].split('Stay:')[1] || '').split(';')[0].trim()), (((($('Chat message').item.json.body.message || '').includes('Contact me?:') ? ($('Chat message').item.json.body.message || '') : '').split('Check-in date:')[1] || '').split('\\n')[0].trim() || ((($('Shortzy answers').item.json.output || '').split('[[lead')[1] || '').split(']]')[0].split('Check-in:')[1] || '').split(';')[0].trim()) ? 'from ' + (((($('Chat message').item.json.body.message || '').includes('Contact me?:') ? ($('Chat message').item.json.body.message || '') : '').split('Check-in date:')[1] || '').split('\\n')[0].trim() || ((($('Shortzy answers').item.json.output || '').split('[[lead')[1] || '').split(']]')[0].split('Check-in:')[1] || '').split(';')[0].trim()) : '', ((($('Shortzy answers').item.json.output || '').split('[[lead')[1] || '').split(']]')[0].split('Guests:')[1] || '').split(';')[0].trim() ? ((($('Shortzy answers').item.json.output || '').split('[[lead')[1] || '').split(']]')[0].split('Guests:')[1] || '').split(';')[0].trim() + ' guests' : ''].filter(x => x).join(' · '),\n  source: 'Website chat',\n  budget: (((($('Chat message').item.json.body.message || '').includes('Contact me?:') ? ($('Chat message').item.json.body.message || '') : '').split('Budget:')[1] || '').split('\\n')[0].trim() || ((($('Shortzy answers').item.json.output || '').split('[[lead')[1] || '').split(']]')[0].split('Budget:')[1] || '').split(';')[0].trim()),\n  viewing: '',\n  status: 'new',\n  assignedToUid: null,\n  assignedToName: null,\n  loggedByUid: 'automation',\n  loggedByName: 'Shortzy (website chat)',\n  tenantId: null,\n  bookingId: null,\n  note: ((($('Shortzy answers').item.json.output || '').split('[[lead')[1] || '').split(']]')[0].split('Note:')[1] || '').split(';')[0].trim(),\n  history: [{ at: $now.setZone('Asia/Kuala_Lumpur').toISO().slice(0, 19), by: 'Shortzy', text: 'Logged by Shortzy from the shortstay.com.my chat' + (((($('Shortzy answers').item.json.output || '').split('[[lead')[1] || '').split(']]')[0].split('Note:')[1] || '').split(';')[0].trim() ? ': ' + ((($('Shortzy answers').item.json.output || '').split('[[lead')[1] || '').split(']]')[0].split('Note:')[1] || '').split(';')[0].trim() : '.') }],\n  sessionId: $('Chat message').item.json.body.sessionId,\n  page: $('Chat message').item.json.body.page || '',\n  createdAt: { $timestamp: 'now' },\n  updatedAt: { $timestamp: 'now' }\n}) }}"
+          },
+          "credentialId": "cred_uKdsMd7Pcx5u4A",
+          "onError": "continue"
+        },
+        {
+          "id": "s15",
+          "type": "logic.if",
+          "name": "Lead saved?",
+          "position": {
+            "x": 2400,
+            "y": 0
+          },
+          "config": {
+            "conditions": [
+              {
+                "left": "{{ $json.error }}",
+                "operator": "isEmpty",
+                "right": ""
+              }
+            ],
+            "combine": "and"
+          }
+        },
+        {
+          "id": "s13",
+          "type": "data.firebaseCreate",
+          "name": "Save lead contact",
+          "position": {
+            "x": 2560,
+            "y": 0
+          },
+          "config": {
+            "collection": "offlineInquiries/{{$json.id}}/private",
+            "docId": "main",
+            "data": "{{ ({ contactName: $('Chat message').item.json.body.profile.name, phone: $('Chat message').item.json.body.profile.phone, phoneKey: $('Chat message').item.json.body.profile.phoneKey, email: $('Chat message').item.json.body.profile.email }) }}"
+          },
+          "credentialId": "cred_uKdsMd7Pcx5u4A",
+          "onError": "continue"
+        },
+        {
+          "id": "s14",
+          "type": "data.firebaseUpdate",
+          "name": "Count the lead",
+          "position": {
+            "x": 2880,
+            "y": 0
+          },
+          "config": {
+            "collection": "counters",
+            "docId": "offlineInquiries",
+            "mode": "merge",
+            "data": "{{ ({ next: Number(String($('Save tenant lead').item.json.id).replace('LD-', '')) + 1 }) }}"
+          },
+          "credentialId": "cred_uKdsMd7Pcx5u4A",
+          "onError": "continue"
+        },
+        {
+          "id": "s5",
+          "type": "comm.respondWebhook",
+          "name": "Send the answer",
+          "position": {
+            "x": 3200,
+            "y": 240
+          },
+          "config": {
+            "bodyType": "fields",
+            "bodyFields": [
+              {
+                "key": "reply",
+                "value": "{{ ($('Shortzy answers').item.json.output || '').split('[[lead')[0].trim() || 'Thank you! Our team will contact you as soon as possible.' }}"
+              }
+            ],
+            "text": "",
+            "statusCode": 200
+          }
+        },
+        {
+          "id": "s6",
+          "type": "ai.chatForget",
+          "name": "Forget the conversation",
+          "position": {
+            "x": 640,
+            "y": 520
+          },
+          "config": {
+            "conversationId": "{{ $json.body.sessionId }}"
+          }
+        },
+        {
+          "id": "s7",
+          "type": "comm.respondWebhook",
+          "name": "Chat ended",
+          "position": {
+            "x": 960,
+            "y": 520
+          },
+          "config": {
+            "bodyType": "fields",
+            "bodyFields": [
+              {
+                "key": "reply",
+                "value": "Your chat has ended. Thank you for chatting with KL Short Stay!"
+              }
+            ],
+            "text": "",
+            "statusCode": 200
+          }
+        }
+      ],
+      "connections": [
+        {
+          "id": "c1",
+          "source": "g1",
+          "sourceHandle": "main",
+          "target": "g2",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c2",
+          "source": "g2",
+          "sourceHandle": "c_start",
+          "target": "s3",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c3",
+          "source": "g2",
+          "sourceHandle": "c_message",
+          "target": "s4",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c4",
+          "source": "g2",
+          "sourceHandle": "otherwise",
+          "target": "s4",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c5",
+          "source": "s4",
+          "sourceHandle": "main",
+          "target": "s8",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c6",
+          "source": "s8",
+          "sourceHandle": "true",
+          "target": "s9",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c7",
+          "source": "s8",
+          "sourceHandle": "false",
+          "target": "s5",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c8",
+          "source": "s9",
+          "sourceHandle": "main",
+          "target": "s10",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c9",
+          "source": "s10",
+          "sourceHandle": "true",
+          "target": "s11",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c10",
+          "source": "s10",
+          "sourceHandle": "false",
+          "target": "s5",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c11",
+          "source": "s11",
+          "sourceHandle": "main",
+          "target": "s12",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c12",
+          "source": "s12",
+          "sourceHandle": "main",
+          "target": "s15",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c13",
+          "source": "s15",
+          "sourceHandle": "true",
+          "target": "s13",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c14",
+          "source": "s15",
+          "sourceHandle": "false",
+          "target": "s5",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c15",
+          "source": "s13",
+          "sourceHandle": "main",
+          "target": "s14",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c16",
+          "source": "s14",
+          "sourceHandle": "main",
+          "target": "s5",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c17",
+          "source": "g2",
+          "sourceHandle": "c_end",
+          "target": "s6",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c18",
+          "source": "s6",
+          "sourceHandle": "main",
+          "target": "s7",
+          "targetHandle": "main"
+        }
+      ],
+      "settings": {}
+    }
+  },
+  "credentials": [
+    {
+      "credentialId": "cred_tPJYrp9XF4dyaA",
+      "name": "Google Gemini",
+      "provider": "ai_provider"
+    },
+    {
+      "credentialId": "cred_uKdsMd7Pcx5u4A",
+      "name": "Widebed PMS",
+      "provider": "firebase_service_account"
+    },
+    {
+      "credentialId": "cred_GGkYRzWgzOeeTg",
+      "name": "support@widebed.com",
+      "provider": "google_oauth"
+    }
+  ]
+}

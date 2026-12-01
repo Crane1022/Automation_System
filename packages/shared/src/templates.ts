@@ -66,20 +66,38 @@ const builtIn = (t: Omit<WorkflowTemplate, 'builtIn' | 'createdBy' | 'createdByN
 // PMS websiteOwnerLeads (PMS Owner Leads shows it as New, source Website chat) and strips the tag from the reply.
 // Formulas have no regex, so the tag is read with split(). Exported for the tests and the workflow export script.
 export const LEAD_TAG = '[[lead';
+// 1 Dec 2026 (2): the call-back form no longer depends on the AI following its instructions. The question sorter has an
+// “Owner Lead” category; when the AI's answer to an owner has no form, “Send the answer” adds it. A form answer that
+// starts with “Contact me?: Yes” is saved as a lead even if the AI forgets the lead line (the form's boxes win).
+export const OWNER_CATEGORY = 'Owner Lead';
+export const FORM_MARK = 'Contact me?:';
+export const FORM_YES = 'Contact me?: Yes';
+export const CONTACT_FORM = '[[ask: Contact me? (choice: Yes, please contact me/No, thanks); Property name; State (e.g. Selangor); Unit type (choice: Studio/1 bedroom/2 bedroom/3 bedroom/4+ bedroom); Rental you prefer (choice: Short-term/Mid-term/Long-term, optional); Best time to call (optional)]]';
 const chatBody = "$('Chat message').item.json.body";
+const chatMsg = `(${chatBody}.message || '')`;
 const leadField = (label: string) => `($json.lead.split('${label}:')[1] || '').split(';')[0].trim().slice(0, 300)`;
+// The call-back form's answers (“Property name: Skyline Embassy” one per line), or '' when the message is not one
+const formText = `(${chatMsg}.includes('${FORM_MARK}') ? ${chatMsg} : '')`;
+const fromForm = (label: string) => `(${formText}.split('${label}:')[1] || '').split('\\n')[0].split(';').join(',').trim()`;
+const aiLead = `(($json.output || '').split('${LEAD_TAG}')[1] || '').split(']]')[0]`;
+const fromAi = (label: string) => `(${aiLead}.split('${label}:')[1] || '').split(';')[0].trim()`;
+const both = (form: string, ai: string) => `(${fromForm(form)} || ${fromAi(ai)})`;
+/** “Read the lead”: one lead line from the form's boxes, else from the AI's [[lead: …]] line. */
+export const READ_LEAD = `{{ 'Property: ' + ${both('Property name', 'Property')} + '; State: ' + ${both('State', 'State')} + '; Unit type: ' + ${both('Unit type', 'Unit type')} + '; Rental: ' + ${both('Rental you prefer', 'Rental')} + '; Best time: ' + ${both('Best time to call', 'Best time')} + '; Note: ' + (${fromAi('Note')} || 'Asked for a call back in the website chat.') }}`;
 export const OWNER_LEAD_INSTRUCTIONS = [
   '[OWNERS WHO WANT US TO MANAGE THEIR UNIT]',
-  'If the person owns a unit (or speaks for the owner) and wants Widebed to manage it, rent it out or work with us, they are a possible owner. Search “Property Units” for the property they name. If we do not manage it, say so kindly; never promise prices or rental income.',
+  'These rules come before the rules above. An owner does not need a booking, verification or a unit number.',
+  `If the person owns a unit (or speaks for the owner) and wants Widebed to manage it, rent it out or work with us (Type of question is ${OWNER_CATEGORY}), they are a possible owner. Search “Property Units” for the property they name. If we do not manage it, say so kindly; never promise prices or rental income.`,
   'Ask once whether they would like our team to contact them, and end that reply with this form, leaving out any box the person already answered:',
-  '[[ask: Contact me? (choice: Yes, please contact me/No, thanks); Property name; State (e.g. Selangor); Unit type (choice: Studio/1 bedroom/2 bedroom/3 bedroom/4+ bedroom); Rental you prefer (choice: Short-term/Mid-term/Long-term, optional); Best time to call (optional)]]',
-  'If they choose Yes: thank them by name and say our team will contact them at their phone number (Guest phone above) as soon as possible. Then end the reply with this one line, filled in from the conversation (leave a value empty when you do not know it):',
+  CONTACT_FORM,
+  `If they choose Yes (their message starts with “${FORM_YES}”): thank them by name and say our team will contact them at their phone number (Guest phone above) as soon as possible. Then end the reply with this one line, filled in from the conversation (leave a value empty when you do not know it):`,
   '[[lead: Property: <property name>; State: <state>; Unit type: <unit type>; Rental: <rental>; Best time: <best time to call>; Note: <one short sentence on what they want>]]',
   'Write the lead line only after they chose Yes, and only once per conversation. It is removed before the person sees your reply, so never mention it. If they choose No, say that is fine and keep helping.',
   'A guest who only wants to stay somewhere is not an owner: never offer them this form.',
   '',
   '[CONTACT NUMBERS]',
   'Give a phone or WhatsApp number only when you found it in “Customer Service Team” for that property, copied exactly. If there is no number for it there, say you do not have a contact number for that property and give none. Never make up or guess a phone number, email address or name.',
+  'Guest phone and Guest email are the person\'s own details: never give them as a Widebed number or address.',
   '',
   '[WHAT YOU CAN DO]',
   'You can only reply in this chat and search the lists. You cannot send messages, call, email or alert anyone. Never say that you have contacted, alerted, informed or dispatched anyone. In an emergency (fire, flood, injury, break-in) first tell them to call **999**.',
@@ -88,13 +106,23 @@ export const OWNER_LEAD_LOOKUPS = [
   { name: 'Property Units', spreadsheet: '', sheet: 'Property Units', description: 'Every property and unit Widebed manages. Search it to check whether we manage a property the person names.' },
   { name: 'Customer Service Team', spreadsheet: '', sheet: 'Customer Service Team', description: 'The contact person and phone number for each property. The only place phone numbers may come from.' },
 ];
-/** The answer without the lead line (and a fallback if the bot wrote nothing else). */
-export const REPLY_WITHOUT_LEAD = `{{ $('Answer the question').item.json.output.split('${LEAD_TAG}')[0].trim() || 'Thank you! Our team will contact you as soon as possible.' }}`;
+const answer = "$('Answer the question').item.json.output";
+const category = "$('Sort the question').item.json.category";
+/** The tab “Best list for this question” searches: the category's tab (Owner Lead → Property Units, Other → FAQ). */
+export const BEST_LIST_SHEET = `{{ ${category} === '${OWNER_CATEGORY}' ? 'Property Units' : ${category} === 'Other' ? 'FAQ' : ${category} }}`;
+/**
+ * The answer without the lead line (and a fallback if the bot wrote nothing else). An owner whose answer has no form,
+ * no lead line and who did not just answer the form gets the call-back form added, so the question is always asked.
+ */
+export const REPLY_WITHOUT_LEAD = `{{ (${answer}.split('${LEAD_TAG}')[0].trim()`
+  + ` + (${category} === '${OWNER_CATEGORY}' && !${answer}.includes('[[') && !${chatMsg}.includes('${FORM_MARK}')`
+  + ` ? (${answer}.toLowerCase().includes('contact you') ? '' : '\\n\\n**Would you like our team to contact you?**') + '\\n${CONTACT_FORM}' : ''))`
+  + ` || (${chatMsg}.includes('${FORM_YES}') ? 'Thank you, ' + ${chatBody}.profile.name + '! Our team will contact you as soon as possible.' : 'Thank you! Our team will contact you as soon as possible.') }}`;
 /** New steps between “Answer the question” and “Send the answer”. */
 export function ownerLeadNodes(): WorkflowNode[] {
   return [
-    { ...n('g16', 'logic.if', 'Wants a call back?', { conditions: [{ left: '{{ $json.output }}', operator: 'contains', right: LEAD_TAG }], combine: 'and' }), position: { x: 2240, y: 280 } },
-    { ...n('g17', 'data.editFields', 'Read the lead', { fields: [{ key: 'lead', value: `{{ ($json.output.split('${LEAD_TAG}')[1] || '').split(']]')[0] }}` }], keepOthers: true, rename: [], remove: '' }), position: { x: 2560, y: 120 } },
+    { ...n('g16', 'logic.if', 'Wants a call back?', { conditions: [{ left: '{{ $json.output }}', operator: 'contains', right: LEAD_TAG }, { left: `{{ ${chatMsg} }}`, operator: 'contains', right: FORM_YES }], combine: 'or' }), position: { x: 2240, y: 280 } },
+    { ...n('g17', 'data.editFields', 'Read the lead', { fields: [{ key: 'lead', value: READ_LEAD }], keepOthers: true, rename: [], remove: '' }), position: { x: 2560, y: 120 } },
     {
       ...n('g18', 'data.firebaseUpdate', 'Save website lead', {
         collection: 'websiteOwnerLeads',
@@ -104,6 +132,9 @@ export function ownerLeadNodes(): WorkflowNode[] {
         data: [
           '{{ ({',
           `  ownerName: ${chatBody}.profile.name,`,
+          // 1 Dec 2026: phone and email on the lead itself too (also kept in private/main as before).
+          `  ownerPhone: ${chatBody}.profile.phone || '',`,
+          `  ownerEmail: ${chatBody}.profile.email || '',`,
           `  property: ${leadField('Property')},`,
           `  state: ${leadField('State')},`,
           `  unitType: ${leadField('Unit type')},`,
@@ -425,8 +456,9 @@ export const BUILT_IN_TEMPLATES: WorkflowTemplate[] = [
             { id: 'c_maint', label: 'Maintenance Data', value: 'Something is broken, dirty or not working; repairs and cleaning' },
             { id: 'c_team', label: 'Customer Service Team', value: 'Wants to talk to a person, contact numbers, complaints' },
             { id: 'c_faq', label: 'FAQ', value: 'General questions: prices, availability, how to book, policies, house rules, check-in and check-out times' },
+            { id: 'c_owner', label: OWNER_CATEGORY, value: 'Owns a unit or house (or speaks for the owner) and wants Widebed to manage it, rent it out or work with us; asks about our management service, fees for owners or rental income' },
           ],
-          instructions: 'Greetings, thanks and short replies such as “yes” or “ok” belong to FAQ.',
+          instructions: `Greetings, thanks and short replies such as “yes” or “ok” belong to FAQ. A message that starts with “${FORM_MARK}” (the call-back form) belongs to ${OWNER_CATEGORY}.`,
         }, true), position: { x: 640, y: 280 } },
         { ...n('g14', 'data.firebaseRead', 'Find guest', { mode: 'query', collection: 'tenants/*/private', where: [{ field: 'kind', op: '==', value: 'tenant' }, { field: 'phoneKey', op: '==', value: '"{{ $json.body.profile.phoneKey }}"' }], limit: 1, saveAs: 'guest' }, true), position: { x: 960, y: 280 } },
         { ...n('g15', 'data.firebaseRead', 'Their bookings', { mode: 'query', collection: 'offlineBookings', where: [{ field: 'tenantId', op: '==', value: "\"{{ $json.guest ? $json.guest.path.split('/')[1] : '' }}\"" }], limit: 10, saveAs: 'bookings' }, true), position: { x: 1280, y: 280 } },
@@ -438,7 +470,7 @@ export const BUILT_IN_TEMPLATES: WorkflowTemplate[] = [
           memoryMessages: 40,
           googleConnection: '',
           lookups: [
-            { name: 'Best list for this question', spreadsheet: '', sheet: "{{ $('Sort the question').item.json.category === 'Other' ? 'FAQ' : $('Sort the question').item.json.category }}", description: 'The tab that matches the type of question. Search it first.' },
+            { name: 'Best list for this question', spreadsheet: '', sheet: BEST_LIST_SHEET, description: 'The tab that matches the type of question. Search it first.' },
             ...OWNER_LEAD_LOOKUPS.map((l) => ({ ...l })),
           ],
           maxLookups: 4,
@@ -455,7 +487,7 @@ export const BUILT_IN_TEMPLATES: WorkflowTemplate[] = [
         ['g1', 'main', 'g2'],
         ['g2', 'c_start', 'g3'], ['g3', 'main', 'g4'], ['g4', 'main', 'g5'], ['g5', 'true', 'g6'], ['g5', 'false', 'g7'],
         ['g2', 'c_message', 'g8'], ['g2', 'otherwise', 'g8'],
-        ['g8', 'c_units', 'g14'], ['g8', 'c_maint', 'g14'], ['g8', 'c_team', 'g14'], ['g8', 'c_faq', 'g14'], ['g8', 'otherwise', 'g14'],
+        ['g8', 'c_units', 'g14'], ['g8', 'c_maint', 'g14'], ['g8', 'c_team', 'g14'], ['g8', 'c_faq', 'g14'], ['g8', 'c_owner', 'g14'], ['g8', 'otherwise', 'g14'],
         ['g14', 'main', 'g15'], ['g15', 'main', 'g9'],
         ['g9', 'main', 'g10'], ['g10', 'main', 'g16'],
         ['g16', 'true', 'g17'], ['g17', 'main', 'g18'], ['g18', 'main', 'g19'], ['g19', 'main', 'g11'], ['g16', 'false', 'g11'],

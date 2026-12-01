@@ -36,6 +36,8 @@ export interface Lookup {
   name: string;
   spreadsheet: string;
   sheet: string;
+  /** Row holding the column names (1 Dec 2026). */
+  headerRow?: number;
   description: string;
 }
 
@@ -148,6 +150,7 @@ export const aiChatbot = defineNode({
           { key: 'name', label: 'Name', type: 'string', required: true, placeholder: 'Booking Details' },
           { key: 'spreadsheet', label: 'Spreadsheet link', type: 'string', required: true, placeholder: 'https://docs.google.com/spreadsheets/d/…' },
           { key: 'sheet', label: 'Tab name', type: 'string', placeholder: 'Booking Details' },
+          { key: 'headerRow', label: 'Column names are in row', type: 'number', default: 1, help: 'Usually 1. Use 2 when row 1 is a note such as “DO NOT EDIT”.' },
           { key: 'description', label: 'When to use it (helps the AI)', type: 'text', placeholder: 'Bookings by guest name, phone and booking number. Use it first to check who the guest is.' },
         ],
         help: 'The AI decides when to search. Only the matching rows (at most 10) are sent to the AI.',
@@ -192,6 +195,7 @@ export const aiChatbot = defineNode({
             name: z.string().trim().min(1, 'Every list needs a name').max(60),
             spreadsheet: z.string().trim().min(1, 'Paste the link of the Google Sheet'),
             sheet: z.string().default(''),
+            headerRow: z.coerce.number().int().min(1).max(1000).default(1),
             description: z.string().max(2000).default(''),
           }),
         )
@@ -224,7 +228,7 @@ export const aiChatbot = defineNode({
       if (remember && !memory) ctx.log('Conversation memory is not available here; answering without it');
       const past = remember && memory ? (await memory.load(convo)).slice(-c.memoryMessages) : [];
 
-      const lookups: Lookup[] = (c.lookups ?? []).map((l: any) => ({ name: asText(l.name).trim(), spreadsheet: asText(l.spreadsheet).trim(), sheet: asText(l.sheet).trim(), description: asText(l.description) }));
+      const lookups: Lookup[] = (c.lookups ?? []).map((l: any) => ({ name: asText(l.name).trim(), spreadsheet: asText(l.spreadsheet).trim(), sheet: asText(l.sheet).trim(), headerRow: Number(l.headerRow) || 1, description: asText(l.description) }));
       const useLookups = lookups.length > 0 && c.maxLookups > 0;
       const system = [asText(c.instructions).trim(), useLookups ? protocol(lookups) : ''].filter(Boolean).join('\n\n') || undefined;
       const base = [history(past), `New message from the person:\n"""\n${message}\n"""`].filter(Boolean).join('\n\n');
@@ -265,8 +269,8 @@ export const aiChatbot = defineNode({
           results.push(`${results.length + 1}. There is no list called "${listName}". The lists are: ${lookups.map((l) => `"${l.name}"`).join(', ')}.`);
           continue;
         }
-        const key = `${list.spreadsheet}\n${list.sheet}`;
-        if (!tables.has(key)) tables.set(key, readSheetRows(ctx, asText(c.googleConnection).trim(), { spreadsheet: list.spreadsheet, sheet: list.sheet }).then((t) => t.rows));
+        const key = `${list.spreadsheet}\n${list.sheet}\n${list.headerRow ?? 1}`;
+        if (!tables.has(key)) tables.set(key, readSheetRows(ctx, asText(c.googleConnection).trim(), { spreadsheet: list.spreadsheet, sheet: list.sheet, headerRow: list.headerRow ?? 1 }).then((t) => t.rows));
         let rows: Record<string, unknown>[];
         try {
           rows = await tables.get(key)!;

@@ -35,7 +35,7 @@ const dataField: FieldDescriptor = {
   required: true,
   expressions: true,
   default: '{\n  "status": "{{ $json.status }}"\n}',
-  help: 'A JSON object. Use {{ }} to insert values. Use a single expression like {{ $json.body }} to write a whole object.',
+  help: 'A JSON object. Use {{ }} to insert values. Use a single expression like {{ $json.body }} to write a whole object. A real Firestore date: { "$timestamp": "now" } or { "$timestamp": "2026-12-01T09:00:00+08:00" }.',
 };
 
 async function access(ctx: { services: Parameters<typeof requireService>[0]; node: { credentialId?: string | null } }): Promise<FirestoreAccess> {

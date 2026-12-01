@@ -326,7 +326,7 @@ describe('API key connections and connection fields', () => {
     const list = types.body.nodes as any[];
     const bot = list.find((d) => d.type === 'ai.chatbot');
     expect(bot.fields.find((f: any) => f.key === 'googleConnection')).toMatchObject({ type: 'credential', credentialProvider: 'google_oauth' });
-    expect(bot.fields.find((f: any) => f.key === 'lookups').itemFields.map((f: any) => f.key)).toEqual(['name', 'spreadsheet', 'sheet', 'description']);
+    expect(bot.fields.find((f: any) => f.key === 'lookups').itemFields.map((f: any) => f.key)).toEqual(['name', 'spreadsheet', 'sheet', 'headerRow', 'description']);
     expect(list.some((d) => d.type === 'logic.limit')).toBe(true);
   });
 });
@@ -620,7 +620,7 @@ describe('Website chat that knows the guest (template)', () => {
     // A “/” in the chat id can't reach another document.
     expect(writes).toEqual([
       { path: 'websiteOwnerLeads/web-abc_.._x', merge: true, data: {
-        ownerName: 'Ana Lee', property: 'Skyline Embassy', state: 'Kuala Lumpur', unitType: '2 bedroom', rentType: 'Short-term', bestTime: 'Weekday evenings',
+        ownerName: 'Ana Lee', ownerPhone: '+60123456789', ownerEmail: 'ana@example.com', property: 'Skyline Embassy', state: 'Kuala Lumpur', unitType: '2 bedroom', rentType: 'Short-term', bestTime: 'Weekday evenings',
         note: 'Owns a 2 bedroom unit and wants Widebed to manage it.', source: 'Website chat', status: 'new', sessionId: 'web-abc/../x', page: 'https://www.widebed.com/', createdAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
       } },
       { path: 'websiteOwnerLeads/web-abc_.._x/private/main', merge: true, data: { phone: '+60123456789', phoneKey: '60123456789', email: 'ana@example.com' } },
@@ -670,7 +670,7 @@ describe('Website chat that knows the guest (template)', () => {
     expect(r.status).toBe('success');
     expect(replies).toEqual([{ reply: 'Thank you, Ana Lee! Our team will contact you soon.' }]);
     expect(writes[0]).toMatchObject({ path: 'websiteOwnerLeads/s8', data: { ownerName: 'Ana Lee', property: 'Skyline Embassy', state: 'Selangor', unitType: '2 bedroom', rentType: '',
-      bestTime: 'After 6pm, weekdays', note: 'Asked for a call back in the website chat.', source: 'Website chat', status: 'new' } });
+      bestTime: 'After 6pm, weekdays', note: 'Asked for a call back in the website chat.', source: 'Website chat', status: 'new', ownerPhone: '+60123456789', ownerEmail: 'ana@example.com' } });
     expect(writes[1]).toEqual({ path: 'websiteOwnerLeads/s8/private/main', merge: true, data: { phone: '+60123456789', phoneKey: '60123456789', email: 'ana@example.com' } });
     // “No, thanks” saves nothing and adds no form.
     writes.length = 0;
@@ -702,7 +702,7 @@ describe('Website chat that knows the guest (template)', () => {
     expect(p.saved[0]).toMatchObject({ where: 'PMS · Owner Leads (website lead)', count: 1, note: 'Saved (new or updated). Contact details saved privately.' });
     expect(p.saved[0]!.records[0]!.id).toBe('s9');
     expect(p.saved[0]!.records[0]!.fields).toContainEqual({ label: 'Property', value: 'Skyline Embassy' });
-    expect(p.saved[0]!.records[0]!.fields.some((f) => f.value.includes('60123456789'))).toBe(false);   // phone only in the private part
+    expect(p.saved[0]!.records[0]!.fields).toContainEqual({ label: 'Owner Phone', value: '+60123456789' });   // on the lead itself since 1 Dec 2026
     expect(p.emails).toEqual([]);
     // The reply's form is shown as boxes, not as [[ask: …]] text.
     expect(splitAskForm('Hi!\n[[ask: Contact me? (choice: Yes/No); Property name; Best time (optional)]]')).toEqual({ text: 'Hi!', boxes: ['Contact me?', 'Property name', 'Best time'] });

@@ -159,7 +159,7 @@ function describe(s: ExecutionStep): string {
     case 'trigger.workflowCall': return 'Started by another workflow';
     case 'trigger.workflowError': return 'Started because another workflow failed';
     case 'logic.if': return handles.includes('true') ? 'Answer: Yes' : handles.includes('false') ? 'Answer: No' : 'No item passed';
-    case 'logic.switch': return handles.length ? `Went the “${handles.join(', ')}” way` : 'No item matched';
+    case 'logic.switch': return handles.length ? `Went the “${handles.map((h) => h.replace(/^c_/, '')).join(', ')}” way` : 'No item matched';
     case 'logic.filter': return `${plural(n, 'item')} kept`;
     case 'ai.classify': return first?.category ? `Decided: ${str(first.category)}${first.reason ? ` (${cut(str(first.reason), 90)})` : ''}` : 'Sorted the items';
     case 'ai.chatbot': {

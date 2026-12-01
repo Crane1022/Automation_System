@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { cert, getApp, initializeApp } from 'firebase-admin/app';
-import { getFirestore, Timestamp, DocumentReference, GeoPoint, type Firestore } from 'firebase-admin/firestore';
+import { getFirestore, FieldValue, Timestamp, DocumentReference, GeoPoint, type Firestore } from 'firebase-admin/firestore';
 import type { AiService, AppUser, Credential } from '@widebed/shared';
 import { AI_SERVICE_INFO, collectionAllowed, hasPermission, maskUsername, validHeaderName } from '@widebed/shared';
 import type { AiImageRequest, AiImageResponse, AiRequest, AiResponse, ApiKeyAccess, FirestoreAccess, FirestoreDoc } from '@widebed/nodes';
@@ -547,14 +547,14 @@ export class CredentialService {
         write();
         const col = db.collection(checkCollection(collection));
         const ref = docId ? col.doc(docId) : col.doc();
-        await ref.create(data);
+        await ref.create(fromPlain(data) as Record<string, unknown>);
         return { id: ref.id, path: ref.path };
       }),
       update: (path, data, merge) => wrap(async () => {
         write();
         const ref = db.doc(checkDoc(path));
-        if (merge) await ref.set(data, { merge: true });
-        else await ref.update(data);
+        if (merge) await ref.set(fromPlain(data) as Record<string, unknown>, { merge: true });
+        else await ref.update(fromPlain(data) as Record<string, unknown>);
       }),
       delete: (path) => wrap(async () => {
         write();
@@ -635,6 +635,26 @@ function normaliseCollections(list: string[], ownProject: boolean): string[] {
   }
   if (!out.length) throw badRequest('List at least one collection the nodes may use');
   return out;
+}
+
+/**
+ * Writes (1 Dec 2026): { "$timestamp": "now" } becomes the server's time and { "$timestamp": "2026-12-01T09:00:00Z" } that
+ * moment, as a real Firestore timestamp (the PMS sorts by those). Anything else is written as it is.
+ */
+export function fromPlain(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(fromPlain);
+  if (v && typeof v === 'object' && !(v instanceof Date)) {
+    const keys = Object.keys(v);
+    if (keys.length === 1 && keys[0] === '$timestamp') {
+      const t = (v as { $timestamp: unknown }).$timestamp;
+      if (t === 'now') return FieldValue.serverTimestamp();
+      const d = new Date(String(t));
+      if (Number.isNaN(d.getTime())) throw new NodeError(`“${String(t)}” is not a date for $timestamp`, { code: 'INVALID_JSON' });
+      return Timestamp.fromDate(d);
+    }
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fromPlain(x)]));
+  }
+  return v;
 }
 
 /** Converts Firestore values to plain JSON (Timestamps → ISO strings, refs → paths). */
