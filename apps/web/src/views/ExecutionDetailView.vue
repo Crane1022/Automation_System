@@ -10,6 +10,7 @@ import { toast, toastError } from '@/lib/toast';
 import { formatDate, formatDuration, triggerLabels } from '@/lib/format';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import JsonView from '@/components/ui/JsonView.vue';
+import ExecutionPreview from '@/components/ExecutionPreview.vue';
 import { useAuthStore } from '@/stores/auth';
 
 const auth = useAuthStore();
@@ -19,6 +20,12 @@ const router = useRouter();
 const exec = ref<Execution | null>(null);
 const steps = ref<ExecutionStep[]>([]);
 const selected = ref<string | null>(null);
+/** Step details (the default, with the JSON) or Preview (the run in plain words). */
+const tab = ref<'details' | 'preview'>('details');
+function openStep(stepId: string) {
+  selected.value = stepId;
+  tab.value = 'details';
+}
 const error = ref<string | null>(null);
 let stop: (() => void) | null = null;
 
@@ -85,6 +92,7 @@ onMounted(load);
 watch(() => route.params.id, () => {
   stop?.();
   selected.value = null;
+  tab.value = 'details';
   exec.value = null;
   steps.value = [];
   load();
@@ -128,7 +136,16 @@ onBeforeUnmount(() => stop?.());
         <template v-if="exec.resumedFrom"> — steps marked “earlier run” were not repeated.</template>
       </div>
 
-      <div class="grid lg:grid-cols-[320px_minmax(0,1fr)] gap-4">
+      <div role="tablist" aria-label="How to show this run" class="flex gap-1 border-b border-line mb-4">
+        <button role="tab" :aria-selected="tab === 'details'" class="h-11 px-3.5 -mb-px border-b-2 text-[13px]" :class="tab === 'details' ? 'border-ink font-semibold text-ink' : 'border-transparent text-muted hover:text-ink'" @click="tab = 'details'">Step details</button>
+        <button role="tab" :aria-selected="tab === 'preview'" class="h-11 px-3.5 -mb-px border-b-2 text-[13px] inline-flex items-center gap-2" :class="tab === 'preview' ? 'border-ink font-semibold text-ink' : 'border-transparent text-muted hover:text-ink'" @click="tab = 'preview'">
+          Preview <span class="rounded-full bg-info-soft text-info px-2 py-0.5 text-[11px] font-medium">Easy view</span>
+        </button>
+      </div>
+
+      <ExecutionPreview v-if="tab === 'preview'" :exec="exec" :steps="steps" @open-step="openStep" />
+
+      <div v-else class="grid lg:grid-cols-[320px_minmax(0,1fr)] gap-4">
         <div class="card self-start">
           <div class="px-4 h-11 flex items-center border-b border-line section-title">Nodes ({{ steps.length }})</div>
           <ol>

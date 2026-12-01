@@ -12,7 +12,7 @@ import type { TokenVerifier } from '../src/auth/verifier.js';
 import { convertN8n, convertValue } from '../src/services/workflow-transfer.js';
 import { chatMemoryFor } from '../src/services/execution-service.js';
 import willow from './fixtures/willow-n8n.json';
-import { BUILT_IN_TEMPLATES } from '@widebed/shared';
+import { BUILT_IN_TEMPLATES, buildRunPreview, splitAskForm } from '@widebed/shared';
 
 /**
  * The "Willow 4.0" n8n chatbot (GoHighLevel live chat → Gemini agent with memory and
@@ -641,6 +641,69 @@ describe('Website chat that knows the guest (template)', () => {
     } finally {
       fs.update = update;
     }
+  });
+
+  it('an owner always gets the call-back form, even when the AI forgets it (1 Dec 2026)', async () => {
+    writes.length = 0;
+    // The AI answered like the Willow sheet prompt (no form, no lead line): the form is added to the reply.
+    let { r, replies } = await run({ action: 'message', message: 'I have a unit at Skyline Embassy, interested in your service', sessionId: 's7', profile: profile('+60123456789', 'ana@example.com') },
+      fakeAi(['{"category":"Owner Lead","reason":"owner"}', '{"reply":"Thank you for your interest! We do not manage **Skyline Embassy** yet."}']));
+    expect(r.status).toBe('success');
+    expect(replies[0].reply).toBe('Thank you for your interest! We do not manage **Skyline Embassy** yet.\n\n**Would you like our team to contact you?**\n[[ask: Contact me? (choice: Yes, please contact me/No, thanks); Property name; State (e.g. Selangor); Unit type (choice: Studio/1 bedroom/2 bedroom/3 bedroom/4+ bedroom); Rental you prefer (choice: Short-term/Mid-term/Long-term, optional); Best time to call (optional)]]');
+    expect(writes).toEqual([]);
+    // Owner Lead searches Property Units first.
+    expect(web.sheetReads).toContain('Property Units');
+    // The AI asked in words already → only the form is added. The AI wrote its own form → nothing is added.
+    ({ replies } = await run({ action: 'message', message: 'Can you manage my condo?', sessionId: 's7', profile: profile('+60123456789', 'ana@example.com') },
+      fakeAi(['{"category":"Owner Lead","reason":"owner"}', '{"reply":"Would you like our team to contact you?"}'])));
+    expect(replies[0].reply).toMatch(/^Would you like our team to contact you\?\n\[\[ask: Contact me\?/);
+    ({ replies } = await run({ action: 'message', message: 'Can you manage my condo?', sessionId: 's7', profile: profile('+60123456789', 'ana@example.com') },
+      fakeAi(['{"category":"Owner Lead","reason":"owner"}', '{"reply":"Sure!\\n[[ask: Contact me? (choice: Yes/No)]]"}'])));
+    expect(replies[0].reply).toBe('Sure!\n[[ask: Contact me? (choice: Yes/No)]]');
+  });
+
+  it('“Contact me?: Yes” from the form is saved from the form boxes even without the AI lead line', async () => {
+    writes.length = 0;
+    const form = 'Contact me?: Yes, please contact me\nProperty name: Skyline Embassy\nState: Selangor\nUnit type: 2 bedroom\nBest time to call: After 6pm; weekdays';
+    const { r, replies } = await run({ action: 'message', message: form, sessionId: 's8', page: '', profile: profile('+60123456789', 'ana@example.com') },
+      fakeAi(['{"category":"Owner Lead","reason":"form"}', '{"reply":"Thank you, Ana Lee! Our team will contact you soon."}']));
+    expect(r.status).toBe('success');
+    expect(replies).toEqual([{ reply: 'Thank you, Ana Lee! Our team will contact you soon.' }]);
+    expect(writes[0]).toMatchObject({ path: 'websiteOwnerLeads/s8', data: { ownerName: 'Ana Lee', property: 'Skyline Embassy', state: 'Selangor', unitType: '2 bedroom', rentType: '',
+      bestTime: 'After 6pm, weekdays', note: 'Asked for a call back in the website chat.', source: 'Website chat', status: 'new' } });
+    expect(writes[1]).toEqual({ path: 'websiteOwnerLeads/s8/private/main', merge: true, data: { phone: '+60123456789', phoneKey: '60123456789', email: 'ana@example.com' } });
+    // “No, thanks” saves nothing and adds no form.
+    writes.length = 0;
+    const no = await run({ action: 'message', message: 'Contact me?: No, thanks', sessionId: 's8', profile: profile('+60123456789', 'ana@example.com') },
+      fakeAi(['{"category":"Owner Lead","reason":"form"}', '{"reply":"No problem!"}']));
+    expect(no.replies).toEqual([{ reply: 'No problem!' }]);
+    expect(writes).toEqual([]);
+  });
+
+  it('the execution Preview tab tells the run in plain words (1 Dec 2026)', async () => {
+    writes.length = 0;
+    const form = 'Contact me?: Yes, please contact me\nProperty name: Skyline Embassy\nState: Kuala Lumpur\nUnit type: 2 bedroom';
+    const { r } = await run({ action: 'message', message: form, sessionId: 's9', profile: profile('+60123456789', 'ana@example.com') },
+      fakeAi(['{"category":"Owner Lead","reason":"form answer"}', '{"reply":"Thank you, Ana Lee! Our team will contact you soon."}']));
+    const p = buildRunPreview({ status: 'success', duration: 4100, errorSummary: null }, r.steps);
+    expect(p.headline).toBe('Ana Lee filled in the form. A reply was sent. Saved to PMS · Owner Leads (website lead).');
+    expect(p.detail).toMatch(/^\d+ of 19 steps ran in 4\.1 seconds\. \d+ steps were skipped because they were not needed this time\. Nothing failed\.$/);
+    expect(p.chat).toEqual([
+      { who: 'visitor', name: 'Ana Lee', text: 'Filled in the form', answers: [{ label: 'Contact me?', value: 'Yes, please contact me' }, { label: 'Property name', value: 'Skyline Embassy' }, { label: 'State', value: 'Kuala Lumpur' }, { label: 'Unit type', value: '2 bedroom' }] },
+      { who: 'bot', name: 'Reply sent', text: 'Thank you, Ana Lee! Our team will contact you soon.' },
+    ]);
+    const text = Object.fromEntries(p.steps.map((s) => [s.name, s.text]));
+    expect(text['Sort the question']).toBe('Decided: Owner Lead (form answer)');
+    expect(text['Wants a call back?']).toBe('Answer: Yes');
+    expect(text['Save website lead']).toBe('Saved to PMS · Owner Leads (website lead)');
+    expect(text['Save lead contact']).toBe('Saved the private contact details (PMS · Owner Leads (website lead))');
+    expect(text['Send the answer']).toBe('Sent the reply: “Thank you, Ana Lee! Our team will contact you soon.”');
+    expect(p.saved).toHaveLength(1);
+    expect(p.saved[0]).toMatchObject({ where: 'PMS · Owner Leads (website lead)', note: 'Saved (new or updated). Contact details saved privately.' });
+    expect(p.saved[0]!.fields).toContainEqual({ label: 'Property', value: 'Skyline Embassy' });
+    expect(p.saved[0]!.fields.some((f) => f.value.includes('60123456789'))).toBe(false);   // phone only in the private part
+    // The reply's form is shown as boxes, not as [[ask: …]] text.
+    expect(splitAskForm('Hi!\n[[ask: Contact me? (choice: Yes/No); Property name; Best time (optional)]]')).toEqual({ text: 'Hi!', boxes: ['Contact me?', 'Property name', 'Best time'] });
   });
 
   it('End chat forgets the conversation', async () => {

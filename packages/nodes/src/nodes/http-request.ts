@@ -279,6 +279,7 @@ export const respondWebhook = defineNode({
     }
     if (ctx.services.respond) await ctx.services.respond({ status: c.statusCode, body, contentType: c.bodyType === 'text' ? 'text' : 'json' });
     else ctx.log('Nobody is waiting for an answer (not started by a webhook)');
-    return { outputs: { main: ctx.items } };
+    // “preview” (1 Dec 2026): the answer that was sent, for the execution page's Preview tab. No line can be joined to it.
+    return { outputs: { main: ctx.items, preview: [{ json: typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : { text: body } }] } };
   },
 });

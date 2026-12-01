@@ -251,12 +251,16 @@ export const firebaseCreate = defineNode({
   async execute(ctx) {
     const fs = await access(ctx);
     const out: Item[] = [];
+    const saved: Item[] = [];
     for (let i = 0; i < ctx.items.length; i++) {
       const c = ctx.resolve(ctx.config, ctx.items[i], i);
-      const res = await fs.create(c.collection, parseData(c.data), c.docId ? String(c.docId) : undefined);
+      const data = parseData(c.data);
+      const res = await fs.create(c.collection, data, c.docId ? String(c.docId) : undefined);
       out.push({ json: res });
+      saved.push({ json: { path: res.path, data } });
     }
-    return { outputs: { main: out } };
+    // “preview” (1 Dec 2026): what was written, for the execution page's Preview tab. No line can be joined to it.
+    return { outputs: { main: out, preview: saved } };
   },
 });
 
@@ -291,13 +295,17 @@ export const firebaseUpdate = defineNode({
   async execute(ctx) {
     const fs = await access(ctx);
     const out: Item[] = [];
+    const saved: Item[] = [];
     for (let i = 0; i < ctx.items.length; i++) {
       const c = ctx.resolve(ctx.config, ctx.items[i], i);
       const path = join(c.collection, String(c.docId));
-      await fs.update(path, parseData(c.data), c.mode === 'merge');
+      const data = parseData(c.data);
+      await fs.update(path, data, c.mode === 'merge');
       out.push({ json: { id: String(c.docId), path } });
+      saved.push({ json: { path, data } });
     }
-    return { outputs: { main: out } };
+    // “preview” (1 Dec 2026): what was written, for the execution page's Preview tab. No line can be joined to it.
+    return { outputs: { main: out, preview: saved } };
   },
 });
 
