@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { WorkflowDefinition } from '@widebed/shared';
+import { buildRunPreview } from '@widebed/shared';
 import { createDefaultRegistry, type NodeServices } from './helpers.js';
 import { runWorkflow, validateWorkflow } from '../src/index.js';
 
@@ -126,6 +127,19 @@ describe('Tenant Reminder (PMS) workflow file', () => {
       'offlineBookings/offline_DM-014',         // move-out Sent
       'utilityBills/offline_C',                 // utility Sent
     ]);
+    // Execution Preview tab (1 Dec 2026): every email as sent, to whom, with the door passcode hidden.
+    const preview = buildRunPreview({ status: 'success', duration: 35100, errorSummary: null }, r.steps);
+    expect(preview.emails).toHaveLength(10);
+    const welcome = preview.emails.find((m) => m.subject.includes('Welcome'))!;
+    expect(welcome).toMatchObject({ to: 'nurul@example.com', from: 'Widebed <noreply@widebed.com>' });
+    expect(welcome.cc).toContain('admin@widebed.com');
+    const newCode = preview.emails.find((m) => m.subject.includes('New Door Passcode'))!;
+    expect(newCode.body).not.toContain('222222');
+    expect(newCode.body).toContain('••••••');
+    expect(preview.headline).toMatch(/^Started by the schedule\. Sent 10 emails to .+ and \d+ more\. Saved (\d+ records to |to )/);
+    expect(preview.saved.find((g) => g.where === 'PMS · Bookings')).toMatchObject({ count: 3 });
+    expect(preview.steps.find((s) => s.text.startsWith('Sent 1 email to nurul@example.com'))).toBeTruthy();
+
     expect(writes.find((w) => w.path === 'offlineBookings/offline_C/private/main')!.data).toEqual({ mainDoorPasscode: '222222', currentExpiryDate: day(31), nextDoorPasscode: '', nextExpiryDate: '' });
   });
 

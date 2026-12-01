@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Item } from '@widebed/shared';
+import { maskSecretValues } from '@widebed/shared';
 import { defineNode, NodeError, requireService, type NodeExecutionContext } from '../types.js';
 
 /**
@@ -129,6 +130,7 @@ export const gmailSend = defineNode({
   async execute(ctx) {
     const { accessToken, email } = await token(ctx);
     const out: Item[] = [];
+    const sent: Item[] = [];
     for (let i = 0; i < ctx.items.length; i++) {
       const c = ctx.resolve(ctx.config, ctx.items[i], i);
       const realTo = clean(c.to, 'To');
@@ -154,10 +156,15 @@ export const gmailSend = defineNode({
         html: c.format === 'html',
       });
       const res = await gmail(ctx, accessToken, 'POST', '/messages/send', { raw: Buffer.from(mime, 'utf8').toString('base64url') });
+      // “preview” (1 Dec 2026): the email as sent, for the execution page's Preview tab. No line can be joined to it.
+      // Passcodes and other secret-looking values of the item are hidden, as in the rest of the run log.
+      const bodyText = maskSecretValues(String(c.body ?? ''), ctx.items[i]!.json);
+      sent.push({ json: { from: name ? `${name} <${email ?? ''}>` : email ?? '', to, ...(safe ? { meantFor: realTo } : {}), cc: clean(c.cc, 'Cc'), bcc: clean(c.bcc, 'Bcc'),
+        subject: maskSecretValues(clean(c.subject, 'Subject'), ctx.items[i]!.json), html: c.format === 'html', body: bodyText.length > 20000 ? `${bodyText.slice(0, 20000)}…` : bodyText } });
       const test = safe ? { safeTest: `Sent to ${to} instead of ${realTo}` } : {};
       out.push({ json: c.keepItem ? { ...ctx.items[i]!.json, messageId: res.id, threadId: res.threadId, sentTo: to, ...test } : { messageId: res.id, threadId: res.threadId, to, ...test } });
     }
-    return { outputs: { main: out } };
+    return { outputs: { main: out, preview: sent } };
   },
 });
 

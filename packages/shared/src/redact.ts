@@ -21,6 +21,25 @@ export function redactSecrets(value: unknown, depth = 0): unknown {
   return value;
 }
 
+/**
+ * Hides in `text` every value found under a secret-looking key of `source` (for example a door passcode
+ * written into an email body), so a logged copy of the text does not show what redactSecrets hides.
+ */
+export function maskSecretValues(text: string, source: unknown): string {
+  const found = new Set<string>();
+  const walk = (v: unknown, depth: number) => {
+    if (depth > 20 || !v || typeof v !== 'object') return;
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+      if (SECRET_KEY.test(k) && (typeof x === 'string' || typeof x === 'number') && String(x).trim().length >= 3) found.add(String(x).trim());
+      else walk(x, depth + 1);
+    }
+  };
+  walk(source, 0);
+  let out = text;
+  for (const secret of [...found].sort((a, b) => b.length - a.length)) out = out.split(secret).join('••••••');
+  return out;
+}
+
 export function limitSize(value: unknown, maxBytes: number): unknown {
   let text: string;
   try {

@@ -24,7 +24,26 @@ export interface PreviewChatLine {
   /** The bot's reply showed a form with these boxes. */
   formBoxes?: string[];
 }
-export interface PreviewSaved { where: string; note: string; fields: PreviewField[] }
+export interface PreviewSaved {
+  where: string;
+  /** How many records were saved there in this run. */
+  count: number;
+  note: string;
+  /** Each saved record: its id and its short fields (empty for older runs and private contact parts). */
+  records: { id: string; fields: PreviewField[] }[];
+}
+export interface PreviewEmail {
+  step: string;
+  from: string;
+  to: string;
+  /** Safe test: who it would have gone to. */
+  meantFor?: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  html: boolean;
+  body: string;
+}
 export interface RunPreview {
   headline: string;
   detail: string;
@@ -32,6 +51,7 @@ export interface RunPreview {
   skipped: string[];
   chat: PreviewChatLine[];
   saved: PreviewSaved[];
+  emails: PreviewEmail[];
 }
 
 type Json = Record<string, unknown>;
@@ -43,11 +63,15 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** The logged output, as handle → items (null when it was not logged or was too big to keep). */
 function outputsOf(s: ExecutionStep): Record<string, Json[]> | null {
   const o = s.outputData;
-  if (!isObj(o) || o.truncated) return null;
+  if (!isObj(o)) return null;
+  // Too big to keep: only the small “preview” output may have been kept.
+  if (o.truncated) return Array.isArray(o.previewItems) ? { preview: o.previewItems.filter(isObj) } : null;
   const res: Record<string, Json[]> = {};
   for (const [h, list] of Object.entries(o)) if (Array.isArray(list)) res[h] = list.filter(isObj);
   return res;
 }
+/** The output was too big to keep, so counts are unknown. */
+const tooBig = (s: ExecutionStep) => isObj(s.outputData) && !!s.outputData.truncated;
 const inputOf = (s: ExecutionStep): Json[] => (Array.isArray(s.inputData) ? s.inputData.filter(isObj) : []);
 const firstOut = (s: ExecutionStep): Json | undefined => {
   const o = outputsOf(s);
@@ -115,6 +139,9 @@ function describe(s: ExecutionStep): string {
   if (isObj(s.outputData) && s.outputData.reusedFromEarlierRun) return 'Kept the result from the earlier run (not repeated)';
   const first = firstOut(s);
   const n = countOut(s);
+  if (tooBig(s) && !['comm.gmailSend', 'comm.respondWebhook', 'data.firebaseCreate', 'data.firebaseUpdate'].includes(s.nodeType)) {
+    return s.nodeType === 'data.firebaseRead' || s.nodeType === 'comm.sheetsRead' ? 'Found many records (too many to show here)' : 'Ran (the result was too big to show here)';
+  }
   const handles = takenHandles(s);
   switch (s.nodeType) {
     case 'trigger.webhook': {
@@ -149,13 +176,19 @@ function describe(s: ExecutionStep): string {
     case 'comm.sheetsRead': return `Read ${plural(n, 'row')} from the sheet`;
     case 'comm.sheetsCreateRow': return `Added ${plural(n, 'row')} to the sheet`;
     case 'comm.sheetsUpdateRow': return `Updated ${plural(n, 'row')} in the sheet`;
-    case 'comm.gmailSend': return `Sent ${plural(n, 'email')}`;
+    case 'comm.gmailSend': {
+      const mails = outs?.preview ?? [];
+      if (!mails.length) return n ? `Sent ${plural(n, 'email')}` : 'Sent the email';
+      const to = [...new Set(mails.map((m) => str(m.meantFor) || str(m.to)).filter(Boolean))];
+      return `Sent ${plural(mails.length, 'email')} to ${to.slice(0, 3).join(', ')}${to.length > 3 ? ` and ${to.length - 3} more` : ''}`;
+    }
     case 'comm.gmailRead': return `Read ${plural(n, 'email')}`;
     case 'comm.telegram': return 'Sent a Telegram message';
     case 'comm.ghlMessage': return 'Sent a GoHighLevel message';
     case 'data.firebaseRead': return n ? `Found ${plural(n, 'record')}` : 'Found no record';
     case 'data.firebaseCreate': case 'data.firebaseUpdate': {
-      const path = str(first?.path);
+      const path = str(first?.path) || str(outs?.preview?.[0]?.path);
+      if (n > 1 || (outs?.preview?.length ?? 0) > 1) return `Saved ${plural(Math.max(n, outs?.preview?.length ?? 0), 'record')} to ${placeOf(path).where}`;
       if (!path) return 'Saved';
       const p = placeOf(path);
       return p.isPrivate ? `Saved the private contact details (${p.where})` : `Saved to ${p.where}`;
@@ -205,15 +238,32 @@ export function buildRunPreview(exec: Pick<Execution, 'status' | 'duration' | 'e
   for (const s of steps) {
     if (s.status !== 'success' || (s.nodeType !== 'data.firebaseCreate' && s.nodeType !== 'data.firebaseUpdate')) continue;
     const outs = outputsOf(s);
-    for (const item of outs?.main ?? []) {
+    const items = outs?.main?.length ? outs.main : outs?.preview ?? [];
+    for (const item of items) {
       const path = str(item.path);
       if (!path) continue;
       const p = placeOf(path);
+      if (p.isPrivate) {
+        const parent = saved.find((x) => x.where === p.where);
+        if (parent && !parent.note.includes('privately')) parent.note += ' Contact details saved privately.';
+        if (!parent) saved.push({ where: p.where, count: 0, note: 'Contact details saved privately.', records: [] });
+        continue;
+      }
       const data = outs?.preview?.find((x) => str(x.path) === path)?.data;
-      const fields = p.isPrivate ? [] : fieldsOf(data);
-      const same = saved.find((x) => x.where === p.where);
-      if (same && p.isPrivate) { same.note = `${same.note} Contact details saved privately.`; continue; }
-      saved.push({ where: p.where, note: p.isPrivate ? 'Contact details saved privately.' : s.nodeType === 'data.firebaseCreate' ? 'New record.' : 'Saved (new or updated).', fields });
+      let group = saved.find((x) => x.where === p.where);
+      if (!group) saved.push((group = { where: p.where, count: 0, note: s.nodeType === 'data.firebaseCreate' ? 'New records.' : 'Saved (new or updated).', records: [] }));
+      group.count++;
+      group.records.push({ id: path.split('/').filter(Boolean).slice(-1)[0] ?? path, fields: fieldsOf(data) });
+    }
+  }
+
+  // Emails sent (Gmail Send), as they went out.
+  const emails: PreviewEmail[] = [];
+  for (const s of steps) {
+    if (s.status !== 'success' || s.nodeType !== 'comm.gmailSend') continue;
+    for (const m of outputsOf(s)?.preview ?? []) {
+      emails.push({ step: s.nodeName, from: str(m.from), to: str(m.to), ...(str(m.meantFor) ? { meantFor: str(m.meantFor) } : {}), cc: str(m.cc), bcc: str(m.bcc),
+        subject: str(m.subject), html: m.html === true, body: str(m.body) });
     }
   }
 
@@ -230,10 +280,14 @@ export function buildRunPreview(exec: Pick<Execution, 'status' | 'duration' | 'e
   else if (body && str(body.message)) parts.push(`${visitor} sent a message.`);
   else if (list[0]) parts.push(`${list[0].text}.`);
   if (reply) parts.push(body?.action === 'end' ? 'A goodbye was sent.' : 'A reply was sent.');
-  const mainSaves = saved.filter((x) => x.fields.length || !x.note.startsWith('Contact'));
-  if (mainSaves.length) parts.push(`Saved to ${mainSaves.map((x) => x.where).join(', ')}.`);
+  if (emails.length) {
+    const to = [...new Set(emails.map((e) => e.meantFor || e.to))];
+    parts.push(`Sent ${plural(emails.length, 'email')} to ${to.slice(0, 2).join(', ')}${to.length > 2 ? ` and ${to.length - 2} more` : ''}.`);
+  }
+  const mainSaves = saved.filter((x) => x.count);
+  if (mainSaves.length) parts.push(`Saved ${mainSaves.map((x) => (x.count > 1 ? `${x.count} records to ${x.where}` : `to ${x.where}`)).join(', ')}.`);
   if (failed) parts.push(`It stopped at “${failed.nodeName}”: ${failed.error?.message ?? exec.errorSummary ?? 'an error'}.`);
   else if (!['success', 'failed', 'cancelled'].includes(exec.status)) parts.push('Still running…');
 
-  return { headline: parts.join(' ') || 'The run finished.', detail, steps: list, skipped, chat, saved };
+  return { headline: parts.join(' ') || 'The run finished.', detail, steps: list, skipped, chat, saved, emails };
 }

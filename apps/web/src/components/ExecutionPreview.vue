@@ -65,16 +65,49 @@ const failed = computed(() => props.steps.some((s) => s.status === 'failed'));
 
         <section v-if="p.saved.length" class="card p-4 space-y-3">
           <h2 class="section-title">Saved</h2>
-          <div v-for="s in p.saved" :key="s.where" class="rounded-lg border border-line p-3">
-            <div class="flex items-center justify-between gap-2"><b class="text-[13px]">{{ s.where }}</b><span class="text-[11px] text-muted">{{ s.note }}</span></div>
-            <dl v-if="s.fields.length" class="mt-2 grid grid-cols-[120px_minmax(0,1fr)] gap-x-3 gap-y-1 text-[13px]">
-              <template v-for="f in s.fields" :key="f.label"><dt class="text-muted">{{ f.label }}</dt><dd class="break-words">{{ f.value }}</dd></template>
-            </dl>
+          <div v-for="g in p.saved" :key="g.where" class="rounded-lg border border-line p-3">
+            <div class="flex items-center justify-between gap-2">
+              <b class="text-[13px]">{{ g.where }}<span v-if="g.count > 1" class="ml-1.5 rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-muted">{{ g.count }} records</span></b>
+              <span class="text-[11px] text-muted">{{ g.note }}</span>
+            </div>
+            <details v-for="(r, i) in g.records" :key="r.id + i" class="mt-2 text-[13px]" :open="g.records.length === 1">
+              <summary class="cursor-pointer text-muted">{{ r.id }}</summary>
+              <dl v-if="r.fields.length" class="mt-1.5 grid grid-cols-[120px_minmax(0,1fr)] gap-x-3 gap-y-1">
+                <template v-for="f in r.fields" :key="f.label"><dt class="text-muted">{{ f.label }}</dt><dd class="break-words">{{ f.value }}</dd></template>
+              </dl>
+              <p v-else class="mt-1 text-[12px] text-subtle">No field details kept for this record.</p>
+            </details>
           </div>
         </section>
-        <p v-if="!p.chat.length && !p.saved.length" class="card p-4 text-[13px] text-muted">Nothing was sent or saved in this run.</p>
+        <p v-if="!p.chat.length && !p.saved.length && !p.emails.length" class="card p-4 text-[13px] text-muted">Nothing was sent or saved in this run.</p>
       </div>
     </div>
-    <p class="text-[11px] text-subtle">Click a step's name to see its full details. Runs from before 1 Dec 2026 have no record of the reply text or saved fields.</p>
+
+    <section v-if="p.emails.length" class="card p-4 space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="section-title">Emails sent ({{ p.emails.length }})</h2>
+        <span class="text-[12px] text-muted">Exactly as the recipient saw them</span>
+      </div>
+      <details v-for="(e, i) in p.emails" :key="i" class="rounded-lg border border-line" :open="i === 0">
+        <summary class="cursor-pointer px-3.5 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
+          <b class="min-w-0 truncate">{{ e.subject || '(no subject)' }}</b>
+          <span class="text-muted">to {{ e.meantFor || e.to }}</span>
+          <span class="ml-auto text-[11px] text-subtle">{{ e.step }}</span>
+        </summary>
+        <div class="border-t border-line">
+          <dl class="grid grid-cols-[64px_minmax(0,1fr)] gap-x-3 gap-y-1 px-3.5 py-2.5 text-[13px] bg-surface-2/60">
+            <dt class="text-muted">From</dt><dd class="break-words">{{ e.from }}</dd>
+            <dt class="text-muted">To</dt><dd class="break-words">{{ e.to }}<span v-if="e.meantFor" class="text-warn"> (safe test — meant for {{ e.meantFor }})</span></dd>
+            <template v-if="e.cc"><dt class="text-muted">Cc</dt><dd class="break-words">{{ e.cc }}</dd></template>
+            <template v-if="e.bcc"><dt class="text-muted">Bcc</dt><dd class="break-words">{{ e.bcc }}</dd></template>
+            <dt class="text-muted">Subject</dt><dd class="break-words font-medium">{{ e.subject }}</dd>
+          </dl>
+          <!-- HTML email in a locked frame: no scripts, no forms, links cannot open from here. -->
+          <iframe v-if="e.html" sandbox="" :srcdoc="e.body" :title="`Email: ${e.subject}`" class="block w-full h-[420px] bg-white border-0 rounded-b-lg" />
+          <p v-else class="px-3.5 py-3 text-[13px] leading-relaxed whitespace-pre-line break-words">{{ e.body }}</p>
+        </div>
+      </details>
+    </section>
+    <p class="text-[11px] text-subtle">Click a step's name to see its full details. Runs from before this update have no record of the emails, reply text or saved fields. Door passcodes and other secret values are hidden.</p>
   </div>
 </template>

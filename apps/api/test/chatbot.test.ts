@@ -699,9 +699,11 @@ describe('Website chat that knows the guest (template)', () => {
     expect(text['Save lead contact']).toBe('Saved the private contact details (PMS · Owner Leads (website lead))');
     expect(text['Send the answer']).toBe('Sent the reply: “Thank you, Ana Lee! Our team will contact you soon.”');
     expect(p.saved).toHaveLength(1);
-    expect(p.saved[0]).toMatchObject({ where: 'PMS · Owner Leads (website lead)', note: 'Saved (new or updated). Contact details saved privately.' });
-    expect(p.saved[0]!.fields).toContainEqual({ label: 'Property', value: 'Skyline Embassy' });
-    expect(p.saved[0]!.fields.some((f) => f.value.includes('60123456789'))).toBe(false);   // phone only in the private part
+    expect(p.saved[0]).toMatchObject({ where: 'PMS · Owner Leads (website lead)', count: 1, note: 'Saved (new or updated). Contact details saved privately.' });
+    expect(p.saved[0]!.records[0]!.id).toBe('s9');
+    expect(p.saved[0]!.records[0]!.fields).toContainEqual({ label: 'Property', value: 'Skyline Embassy' });
+    expect(p.saved[0]!.records[0]!.fields.some((f) => f.value.includes('60123456789'))).toBe(false);   // phone only in the private part
+    expect(p.emails).toEqual([]);
     // The reply's form is shown as boxes, not as [[ask: …]] text.
     expect(splitAskForm('Hi!\n[[ask: Contact me? (choice: Yes/No); Property name; Best time (optional)]]')).toEqual({ text: 'Hi!', boxes: ['Contact me?', 'Property name', 'Best time'] });
   });

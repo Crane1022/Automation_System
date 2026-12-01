@@ -316,7 +316,13 @@ export async function runWorkflow(opts: RunWorkflowOptions): Promise<RunResult> 
       const first = Object.values(produced).find((l) => l.length)?.[0]?.json;
       firstJson[node.id] = first;
       firstJson[node.name] = first;
-      finish(step, 'success', t0, log(Object.fromEntries(Object.entries(produced).map(([h, l]) => [h, l.map((i) => i.json)]))), partialError);
+      const shown = Object.fromEntries(Object.entries(produced).map(([h, l]) => [h, l.map((i) => i.json)]));
+      let logged = log(shown);
+      // Too big to keep: still keep the small “preview” output (the email / reply / saved fields) for the Preview tab.
+      if (logged && typeof logged === 'object' && (logged as { truncated?: boolean }).truncated && shown.preview?.length) {
+        logged = { ...(logged as object), previewItems: log(shown.preview) };
+      }
+      finish(step, 'success', t0, logged, partialError);
     }
 
     if (lastError) {
