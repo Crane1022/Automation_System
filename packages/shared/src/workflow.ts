@@ -36,7 +36,35 @@ export interface WorkflowNode {
   disabled?: boolean;
   /** Optional per-node retry policy override. */
   retry?: RetryPolicy;
+  /**
+   * What happens when this step fails (after its retries):
+   *   stop        – the whole run stops (default)
+   *   continue    – the failed items go on to the next step with an `error` field
+   *   errorOutput – the failed items go to the extra “If it fails” output (handle "error")
+   * Steps that handle items one by one (emails, HTTP, Firebase, AI…) then run item by item,
+   * so one bad item doesn't stop the others.
+   */
+  onError?: OnErrorMode;
   notes?: string;
+}
+
+export const ON_ERROR_MODES = ['stop', 'continue', 'errorOutput'] as const;
+export type OnErrorMode = (typeof ON_ERROR_MODES)[number];
+
+/** Output handle id of the “If it fails” output. */
+export const ERROR_HANDLE = 'error';
+
+export const STICKY_COLORS = ['yellow', 'blue', 'green', 'pink', 'gray'] as const;
+export type StickyColor = (typeof STICKY_COLORS)[number];
+
+/** A note on the canvas. It never runs; it only explains the workflow to people. */
+export interface StickyNote {
+  id: string;
+  text: string;
+  position: Position;
+  width: number;
+  height: number;
+  color: StickyColor;
 }
 
 export interface WorkflowConnection {
@@ -54,6 +82,8 @@ export interface WorkflowSettings {
   timeoutMs?: number;
   /** Default retry policy for nodes that allow retries. */
   defaultRetry?: RetryPolicy;
+  /** Sticky notes on the canvas (kept with the draft and every published version). */
+  stickyNotes?: StickyNote[];
 }
 
 export interface WorkflowDefinition {

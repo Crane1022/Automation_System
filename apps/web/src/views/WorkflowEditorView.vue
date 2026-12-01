@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import GuideButton from '@/components/ui/GuideButton.vue';
 import { clone } from '@/lib/clone';
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue';
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 import { VueFlow, useVueFlow, MarkerType, type Connection, type NodeChange, type EdgeChange } from '@vue-flow/core';
 import { Background } from '@vue-flow/background';
@@ -9,9 +9,9 @@ import { Controls } from '@vue-flow/controls';
 import { MiniMap } from '@vue-flow/minimap';
 import {
   AlertTriangle, ArrowLeft, Check, Copy, CopyPlus, Download, GitCompare, Hand, History, Loader2, Maximize, MousePointer2, Network, Play, Plus,
-  Redo2, Rocket, Save, Settings2, Spline, SquareDashedMousePointer, Trash2, Undo2, X,
+  Redo2, Rocket, Save, Settings2, Spline, SquareDashedMousePointer, StickyNote as StickyIcon, Trash2, Undo2, X,
 } from '@lucide/vue';
-import { CUSTOM_STEP_TYPE, resolveOutputs, type HandleDescriptor } from '@widebed/shared';
+import { CUSTOM_STEP_TYPE, nodeOutputs, type HandleDescriptor, type StickyNote } from '@widebed/shared';
 import type {
   Execution, ExecutionStep, NodeDescriptor, ValidationIssue, Workflow, WorkflowDefinition, WorkflowVersion,
 } from '@widebed/shared';
@@ -23,13 +23,14 @@ import { formatDate, timeAgo } from '@/lib/format';
 import { useNodeTypesStore } from '@/stores/nodeTypes';
 import { useCustomStepsStore, type TeamStep } from '@/stores/customSteps';
 import WorkflowNode from '@/components/editor/WorkflowNode.vue';
+import StickyNoteNode from '@/components/editor/StickyNoteNode.vue';
 import NodePalette from '@/components/editor/NodePalette.vue';
 import NodeSettingsPanel from '@/components/editor/NodeSettingsPanel.vue';
 import ExecutionPanel from '@/components/editor/ExecutionPanel.vue';
 import Modal from '@/components/ui/Modal.vue';
 import VersionCompare from '@/components/editor/VersionCompare.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
-import type { WbNodeData } from '@/components/editor/types';
+import type { WbNodeData, WbStickyData } from '@/components/editor/types';
 
 type WorkflowWithPerms = Workflow & { permissions: { edit: boolean; run: boolean; publish: boolean } };
 interface IssuedWebhook { webhookId: string; nodeId: string; url: string; signingSecret: string }
@@ -45,6 +46,8 @@ const {
 } = useVueFlow(flowId);
 
 const wf = ref<WorkflowWithPerms | null>(null);
+/** Workflow steps on the canvas (sticky notes are canvas nodes too, but never run). */
+const wbNodes = computed(() => nodes.value.filter((n) => n.type !== 'sticky'));
 const loadError = ref<string | null>(null);
 const selectedId = ref<string | null>(null);
 const dirty = ref(false);
@@ -59,6 +62,23 @@ const showExecPanel = ref(false);
 const runError = ref<string | null>(null);
 const running = computed(() => !!execution.value && ['pending', 'queued', 'running'].includes(execution.value.status));
 let stopStream: (() => void) | null = null;
+
+/** Safe test mode for Test run (remembered in this browser; on by default). */
+const safeTest = ref(readSafeTest());
+function readSafeTest() {
+  try {
+    return localStorage.getItem('wb-safe-test') !== 'off';
+  } catch {
+    return true;
+  }
+}
+watch(safeTest, (v) => {
+  try {
+    localStorage.setItem('wb-safe-test', v ? 'on' : 'off');
+  } catch {
+    /* private mode */
+  }
+});
 
 const showVersions = ref(false);
 const versions = ref<(Omit<WorkflowVersion, 'nodes' | 'connections'> & { nodeCount: number })[]>([]);
@@ -106,9 +126,12 @@ const workflowId = computed(() => String(route.params.id));
 provide('wbFormula', {
   workflowId,
   nodeId: selectedId,
-  stepNames: computed(() => nodes.value.filter((n) => n.id !== selectedId.value).map((n) => (n.data as WbNodeData).name)),
+  stepNames: computed(() => wbNodes.value.filter((n) => n.id !== selectedId.value).map((n) => (n.data as WbNodeData).name)),
 });
-const selectedNode = computed(() => (selectedId.value ? findNode<WbNodeData>(selectedId.value) : undefined));
+const selectedNode = computed(() => {
+  const n = selectedId.value ? findNode<WbNodeData>(selectedId.value) : undefined;
+  return n && n.type !== 'sticky' ? n : undefined;
+});
 const selectedStep = computed(() => [...steps.value].reverse().find((s) => s.nodeId === selectedId.value));
 const errorCount = computed(() => issues.value.filter((i) => i.severity === 'error').length);
 const graphIssues = computed(() => issues.value.filter((i) => !i.nodeId));
@@ -120,7 +143,7 @@ const newId = (p: string) => `${p}_${Math.random().toString(36).slice(2, 10)}`;
 function toDefinition(): WorkflowDefinition {
   return {
     schemaVersion: 1,
-    nodes: nodes.value.map((n) => {
+    nodes: wbNodes.value.map((n) => {
       const d = n.data as WbNodeData;
       return {
         id: n.id,
@@ -130,6 +153,7 @@ function toDefinition(): WorkflowDefinition {
         config: d.config,
         ...(d.disabled ? { disabled: true } : {}),
         ...(d.retry ? { retry: d.retry } : {}),
+        ...(d.onError && d.onError !== 'stop' ? { onError: d.onError } : {}),
         ...(d.credentialId ? { credentialId: d.credentialId } : {}),
         ...(d.notes ? { notes: d.notes } : {}),
       };
@@ -141,22 +165,43 @@ function toDefinition(): WorkflowDefinition {
       target: e.target,
       targetHandle: e.targetHandle ?? 'main',
     })),
-    settings: wf.value?.draftDefinition.settings ?? {},
+    settings: settingsWithStickies(),
   };
 }
 
+function stickiesOnCanvas(): StickyNote[] {
+  return nodes.value
+    .filter((n) => n.type === 'sticky')
+    .map((n) => {
+      const d = n.data as WbStickyData;
+      return { id: n.id, text: d.text, position: { x: Math.round(n.position.x), y: Math.round(n.position.y) }, width: d.width, height: d.height, color: d.color };
+    });
+}
+function settingsWithStickies() {
+  const { stickyNotes: _old, ...rest } = wf.value?.draftDefinition.settings ?? {};
+  const stickies = stickiesOnCanvas();
+  return stickies.length ? { ...rest, stickyNotes: stickies } : rest;
+}
+
 const edgeStyle = { type: 'smoothstep', markerEnd: MarkerType.ArrowClosed };
+/** Lines from “If it fails” outputs are red and dashed. */
+const edgeLook = (sourceHandle?: string | null) => (sourceHandle === 'error' ? { style: { stroke: 'var(--wb-bad)', strokeDasharray: '6 4' } } : {});
+
+function stickyNode(s: StickyNote) {
+  return { id: s.id, type: 'sticky', position: s.position, zIndex: -1, connectable: false, data: { text: s.text, color: s.color, width: s.width, height: s.height } satisfies WbStickyData };
+}
 
 function loadDefinition(def: WorkflowDefinition) {
-  setNodes(
-    def.nodes.map((n) => ({
+  setNodes([
+    ...(def.settings?.stickyNotes ?? []).map((s) => stickyNode(s)),
+    ...def.nodes.map((n) => ({
       id: n.id,
       type: 'wb',
       position: n.position,
-      data: { nodeType: n.type, name: n.name, config: n.config ?? {}, disabled: n.disabled, retry: n.retry, credentialId: n.credentialId, notes: n.notes } satisfies WbNodeData,
+      data: { nodeType: n.type, name: n.name, config: n.config ?? {}, disabled: n.disabled, retry: n.retry, onError: n.onError, credentialId: n.credentialId, notes: n.notes } satisfies WbNodeData,
     })),
-  );
-  setEdges(def.connections.map((c) => ({ ...c, ...edgeStyle })));
+  ]);
+  setEdges(def.connections.map((c) => ({ ...c, ...edgeStyle, ...edgeLook(c.sourceHandle) })));
 }
 
 /* ---------------- undo / redo ---------------- */
@@ -225,7 +270,7 @@ async function validate() {
 }
 function applyIssues(list: ValidationIssue[]) {
   issues.value = list;
-  for (const n of nodes.value) {
+  for (const n of wbNodes.value) {
     const mine = list.filter((i) => i.nodeId === n.id && i.severity === 'error').map((i) => i.message.replace(`${(n.data as WbNodeData).name}: `, ''));
     updateNodeData(n.id, { issues: mine });
   }
@@ -234,7 +279,7 @@ function applyIssues(list: ValidationIssue[]) {
 /* ---------------- canvas interactions ---------------- */
 
 function uniqueName(base: string, except?: string) {
-  const taken = new Set(nodes.value.filter((n) => n.id !== except).map((n) => (n.data as WbNodeData).name));
+  const taken = new Set(wbNodes.value.filter((n) => n.id !== except).map((n) => (n.data as WbNodeData).name));
   if (!taken.has(base)) return base;
   let i = 2;
   while (taken.has(`${base} ${i}`)) i++;
@@ -247,7 +292,7 @@ function defaultConfig(d: NodeDescriptor) {
 
 function addNode(d: NodeDescriptor, position?: { x: number; y: number }) {
   if (!canEdit.value) return;
-  if (d.isTrigger && nodes.value.some((n) => (n.data as WbNodeData).nodeType === d.type)) {
+  if (d.isTrigger && wbNodes.value.some((n) => (n.data as WbNodeData).nodeType === d.type)) {
     toast(`This workflow already has a ${d.displayName}.`, 'info');
     return;
   }
@@ -295,7 +340,7 @@ function isValidConnection(c: Connection) {
 
 onConnect((c) => {
   if (!canEdit.value || !isValidConnection(c)) return;
-  addEdges([{ ...c, id: newId('edge'), sourceHandle: c.sourceHandle ?? 'main', targetHandle: c.targetHandle ?? 'main', ...edgeStyle }]);
+  addEdges([{ ...c, id: newId('edge'), sourceHandle: c.sourceHandle ?? 'main', targetHandle: c.targetHandle ?? 'main', ...edgeStyle, ...edgeLook(c.sourceHandle) }]);
   nextTick(commit);
 });
 
@@ -312,6 +357,11 @@ function onEdgesChange(changes: EdgeChange[]) {
 function updateSelected(patch: Partial<WbNodeData>) {
   if (!selectedId.value) return;
   if (patch.name) patch.name = uniqueName(patch.name, selectedId.value);
+  // The “If it fails” output goes away: remove its lines too.
+  if ('onError' in patch && patch.onError !== 'errorOutput') {
+    const gone = edges.value.filter((e) => e.source === selectedId.value && e.sourceHandle === 'error').map((e) => e.id);
+    if (gone.length) removeEdges(gone);
+  }
   updateNodeData(selectedId.value, patch);
   commitSoon();
 }
@@ -339,7 +389,7 @@ function duplicateSelected() {
   if (!canEdit.value) return;
   const picked = getSelectedNodes.value.length ? getSelectedNodes.value : selectedNode.value ? [selectedNode.value] : [];
   if (!picked.length) return toast('Select a node first.', 'info', 2000);
-  const copies = picked.filter((n) => !store.get((n.data as WbNodeData).nodeType)?.isTrigger);
+  const copies = picked.filter((n) => n.type !== 'sticky' && !store.get((n.data as WbNodeData).nodeType)?.isTrigger);
   if (!copies.length) return toast('A workflow can only have one trigger of each type.', 'info');
   const added = copies.map((n) => {
     const data = n.data as WbNodeData;
@@ -349,6 +399,32 @@ function duplicateSelected() {
   });
   removeSelectedNodes(getSelectedNodes.value);
   selectedId.value = added.length === 1 ? added[0] : null;
+  nextTick(commit);
+}
+
+/* ---------------- sticky notes ---------------- */
+
+provide('wbSticky', {
+  canEdit,
+  update(id: string, patch: Partial<WbStickyData>, soon = false) {
+    if (!canEdit.value) return;
+    if (Object.keys(patch).length) updateNodeData(id, patch);
+    soon ? commitSoon() : nextTick(commit);
+  },
+  remove(id: string) {
+    if (!canEdit.value) return;
+    removeNodes([id]);
+    nextTick(commit);
+  },
+});
+
+function addSticky() {
+  if (!canEdit.value) return;
+  const rect = vueFlowRef.value?.getBoundingClientRect();
+  const center = rect ? screenToFlowCoordinate({ x: rect.left + rect.width / 2 - 130, y: rect.top + rect.height / 2 - 80 }) : { x: 100, y: 100 };
+  const n = nodes.value.filter((x) => x.type === 'sticky').length;
+  if (n >= 100) return toast('A workflow can have at most 100 notes.', 'info');
+  addNodes([stickyNode({ id: newId('sticky'), text: '', position: { x: center.x + (n % 5) * 24, y: center.y + (n % 5) * 24 }, width: 260, height: 160, color: 'yellow' })]);
   nextTick(commit);
 }
 
@@ -380,10 +456,14 @@ const toolHint = computed(() => {
 function outputsOf(nodeId: string): HandleDescriptor[] {
   const data = findNode<WbNodeData>(nodeId)?.data;
   const d = data ? store.get(data.nodeType) : undefined;
-  return d && data ? resolveOutputs(d, data.config) : [{ id: 'main' }];
+  return d && data ? nodeOutputs(d, data) : [{ id: 'main' }];
 }
 
 function onNodeClick(nodeId: string) {
+  if (findNode(nodeId)?.type === 'sticky') {
+    selectedId.value = null;
+    return;
+  }
   if (tool.value !== 'connect') {
     selectedId.value = nodeId;
     return;
@@ -401,7 +481,7 @@ function onNodeClick(nodeId: string) {
   if (!inputs.length) return toast(`${nodeName(nodeId)} is a trigger — nothing can connect into it.`, 'info');
   const c = { source: from.nodeId, sourceHandle: from.handle, target: nodeId, targetHandle: inputs[0].id };
   if (!isValidConnection(c as Connection)) return toast('Those nodes are already connected.', 'info', 2000);
-  addEdges([{ ...c, id: newId('edge'), ...edgeStyle }]);
+  addEdges([{ ...c, id: newId('edge'), ...edgeStyle, ...edgeLook(c.sourceHandle) }]);
   connectFrom.value = null;
   nextTick(commit);
 }
@@ -412,7 +492,7 @@ function onPaneClick() {
 
 /** Lays nodes out left to right by how many steps they are from the start. */
 function autoArrange() {
-  if (!canEdit.value || !nodes.value.length) return;
+  if (!canEdit.value || !wbNodes.value.length) return;
   const incoming = new Map<string, string[]>();
   for (const e of edges.value) incoming.set(e.target, [...(incoming.get(e.target) ?? []), e.source]);
   const depth = new Map<string, number>();
@@ -427,7 +507,7 @@ function autoArrange() {
     return d;
   };
   const columns = new Map<number, typeof nodes.value>();
-  for (const n of [...nodes.value].sort((a, b) => a.position.y - b.position.y)) {
+  for (const n of [...wbNodes.value].sort((a, b) => a.position.y - b.position.y)) {
     const d = depthOf(n.id);
     columns.set(d, [...(columns.get(d) ?? []), n]);
   }
@@ -600,8 +680,11 @@ function clearRunState() {
   stopStream?.();
   runError.value = null;
   steps.value = [];
-  for (const n of nodes.value) updateNodeData(n.id, { exec: undefined });
-  for (const e of edges.value) e.class = undefined;
+  for (const n of wbNodes.value) updateNodeData(n.id, { exec: undefined });
+  for (const e of edges.value) {
+    e.class = undefined;
+    e.label = undefined;
+  }
 }
 
 function applyStep(step: ExecutionStep) {
@@ -612,8 +695,15 @@ function applyStep(step: ExecutionStep) {
   const counts = out && typeof out === 'object' && !('truncated' in out) ? Object.values(out).filter(Array.isArray).reduce((a, l) => a + l.length, 0) : undefined;
   updateNodeData(step.nodeId, { exec: { status: step.status, items: step.status === 'success' ? counts : undefined, error: step.error?.message ?? null, attempt: step.attempt } });
   if (step.status === 'success' && out) {
+    // Each line shows how many items went along it in this run.
     for (const e of edges.value) {
-      if (e.source === step.nodeId && Array.isArray(out[e.sourceHandle ?? 'main']) && out[e.sourceHandle ?? 'main'].length) e.class = 'wb-edge-active';
+      if (e.source !== step.nodeId) continue;
+      const list = out[e.sourceHandle ?? 'main'];
+      const n = Array.isArray(list) ? list.length : 0;
+      if (n) e.class = 'wb-edge-active';
+      e.label = Array.isArray(list) ? `${n} item${n === 1 ? '' : 's'}` : undefined;
+      e.labelBgStyle = { fill: 'var(--wb-surface)' };
+      e.labelStyle = { fill: n ? 'var(--wb-ink)' : 'var(--wb-subtle)', fontSize: '11px', fontWeight: 500 };
     }
   }
 }
@@ -651,7 +741,7 @@ async function run(nodeId?: string) {
   showExecPanel.value = true;
   try {
     const path = nodeId ? `/workflows/${wf.value.workflowId}/nodes/${nodeId}/test` : `/workflows/${wf.value.workflowId}/run`;
-    const res = await api<{ executionId: string }>(path, { method: 'POST', body: { mode: 'draft' } });
+    const res = await api<{ executionId: string }>(path, { method: 'POST', body: { mode: 'draft', safeTest: safeTest.value } });
     execution.value = { executionId: res.executionId, status: 'queued', duration: null, errorSummary: null } as Execution;
     follow(res.executionId);
   } catch (err: any) {
@@ -782,6 +872,9 @@ const copy = (text: string) => navigator.clipboard.writeText(text).then(() => to
         <button class="btn-ghost btn-icon" title="Export as .json (saves first)" @click="exportFile"><Download class="size-4" /></button>
         <button class="btn-ghost h-8" title="Versions" @click="openVersions"><History class="size-4" /><span class="hidden lg:inline">Versions</span></button>
         <button v-if="canEdit" class="btn-secondary" :disabled="saving || !dirty" title="Save draft (Ctrl+S)" @click="save()"><Save class="size-4" />Save</button>
+        <label v-if="canEdit" class="hidden sm:inline-flex items-center gap-1.5 h-9 px-2.5 rounded-md border text-[12px] cursor-pointer select-none" :class="safeTest ? 'border-warn/60 bg-warn-soft text-warn font-medium' : 'border-line text-muted'" title="Safe test: emails in test runs go to you, not to guests. Firebase and Sheets writes and HTTP POST/PUT/DELETE requests are skipped.">
+          <input v-model="safeTest" type="checkbox" class="accent-[var(--wb-warn)]" />Safe test
+        </label>
         <button v-if="canEdit" class="btn-secondary" :disabled="running" title="Run the draft as a test" @click="run()">
           <Loader2 v-if="running" class="size-4 animate-spin" /><Play v-else class="size-4" />Test run
         </button>
@@ -836,12 +929,15 @@ const copy = (text: string) => navigator.clipboard.writeText(text).then(() => to
             <template #node-wb="props">
               <WorkflowNode v-bind="props" :class="{ 'wb-connect-source': connectFrom?.nodeId === props.id }" />
             </template>
+            <template #node-sticky="props">
+              <StickyNoteNode v-bind="props" />
+            </template>
             <Background pattern-color="var(--wb-grid)" :gap="20" :size="1.2" />
             <Controls :show-interactive="false" position="bottom-left" />
             <MiniMap pannable zoomable position="bottom-right" :node-color="'var(--wb-line-strong)'" mask-color="rgb(0 0 0 / 0.05)" />
           </VueFlow>
 
-          <div v-if="wf && !nodes.length" class="absolute inset-0 grid place-items-center pointer-events-none">
+          <div v-if="wf && !wbNodes.length" class="absolute inset-0 grid place-items-center pointer-events-none">
             <div class="text-center">
               <p class="section-title">Start with a trigger</p>
               <p class="text-[13px] text-muted mt-1">Drag a trigger (e.g. <b>Schedule Trigger</b>) from the left onto the canvas — or click <b>Guide</b> (top right) for help.</p>
@@ -857,13 +953,14 @@ const copy = (text: string) => navigator.clipboard.writeText(text).then(() => to
                 <button class="wb-tool" :aria-pressed="tool === 'connect'" title="Draw line — click two nodes to connect them (L)" data-no-loading @click="setTool('connect')"><Spline class="size-4" /></button>
                 <div class="w-px h-5 bg-line mx-1" />
                 <button class="wb-tool" title="Add node (N)" data-no-loading @click="focusAdd"><Plus class="size-4" /></button>
+                <button class="wb-tool" title="Add a sticky note" aria-label="Add a sticky note" data-no-loading @click="addSticky"><StickyIcon class="size-4" /></button>
                 <button class="wb-tool" title="Duplicate selected (Ctrl+D)" data-no-loading @click="duplicateSelected"><CopyPlus class="size-4" /></button>
                 <button class="wb-tool wb-tool-danger" title="Delete selected (Delete)" data-no-loading @click="deleteSelected"><Trash2 class="size-4" /></button>
                 <div class="w-px h-5 bg-line mx-1" />
                 <button class="wb-tool" title="Undo (Ctrl+Z)" :disabled="!past.length" data-no-loading @click="undo"><Undo2 class="size-4" /></button>
                 <button class="wb-tool" title="Redo (Ctrl+Shift+Z)" :disabled="!future.length" data-no-loading @click="redo"><Redo2 class="size-4" /></button>
                 <div class="w-px h-5 bg-line mx-1" />
-                <button class="wb-tool" title="Auto-arrange (Shift+A)" :disabled="!nodes.length" data-no-loading @click="autoArrange"><Network class="size-4 -rotate-90" /></button>
+                <button class="wb-tool" title="Auto-arrange (Shift+A)" :disabled="!wbNodes.length" data-no-loading @click="autoArrange"><Network class="size-4 -rotate-90" /></button>
               </template>
               <button class="wb-tool" title="Fit to screen (Shift+1)" :disabled="!nodes.length" data-no-loading @click="fitToScreen"><Maximize class="size-4" /></button>
             </div>

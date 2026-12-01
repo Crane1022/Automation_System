@@ -8,9 +8,11 @@ import type {
   Workflow,
   WorkflowDefinition,
 } from '@widebed/shared';
-import { TERMINAL_STATUSES, WORKFLOW_SCHEMA_VERSION, customStepVisible } from '@widebed/shared';
+import { MAX_SUBWORKFLOW_DEPTH, TERMINAL_STATUSES, WORKFLOW_FAILED_EVENT, WORKFLOW_SCHEMA_VERSION, customStepVisible, redactSecrets, searchTokensOf } from '@widebed/shared';
+import type { RunResult } from '@widebed/engine';
+import { readFileContent } from './text-extract.js';
 import { createHash } from 'node:crypto';
-import type { AgentRunRequest, AgentRunResult, ChatMemoryAccess, NodeRegistry, NodeServices, SafeHttpClient } from '@widebed/nodes';
+import type { AgentRunRequest, AgentRunResult, ChatMemoryAccess, FirestoreAccess, NodeRegistry, NodeServices, SafeHttpClient } from '@widebed/nodes';
 import { NodeError } from '@widebed/nodes';
 import { runWorkflow, validateWorkflow, WorkflowValidationError } from '@widebed/engine';
 import type { Repositories, StoredExecution } from '../repositories/types.js';
@@ -31,6 +33,16 @@ export interface StartExecutionInput {
   idempotencyKey?: string | null;
   untilNodeId?: string;
   retryOf?: string | null;
+  /** Draft runs (and the workflows they call): send emails to this address and skip writes and sends. */
+  safeTest?: { emailTo: string } | null;
+  /** “Run another workflow”: the calling run, and how deep this one is. */
+  parentExecutionId?: string | null;
+  depth?: number;
+  /** Don't queue: the caller runs it itself right away (used by “Run another workflow”). */
+  noQueue?: boolean;
+  /** Re-run from the failed step: the run started again, and the outputs taken over (JSON). */
+  resumedFrom?: string | null;
+  reuseJson?: string | null;
 }
 
 export interface ExecutionServiceDeps {
@@ -47,6 +59,8 @@ export interface ExecutionServiceDeps {
   files?: FileService | null;
   /** Max size of trigger data + draft definition stored on the execution document. */
   maxPayloadBytes?: number;
+  /** For links in “When a workflow fails” items. */
+  publicBaseUrl?: string;
 }
 
 /**
@@ -105,7 +119,7 @@ export class ExecutionService {
 
     const triggerItems = input.triggerItems ?? [];
     const definitionJson = input.mode === 'draft' ? JSON.stringify(definition) : null;
-    const size = JSON.stringify(triggerItems).length + (definitionJson?.length ?? 0);
+    const size = JSON.stringify(triggerItems).length + (definitionJson?.length ?? 0) + (input.reuseJson?.length ?? 0);
     if (size > (this.deps.maxPayloadBytes ?? 700 * 1024)) throw new HttpError(413, 'Trigger data is too large to start a run');
 
     // Idempotency: same key for the same workflow → same id; createIfAbsent is atomic.
@@ -134,9 +148,17 @@ export class ExecutionService {
       triggerNodeId,
       definitionJson,
       untilNodeId: input.untilNodeId ?? null,
+      safeTest: input.safeTest ? { emailTo: input.safeTest.emailTo } : null,
+      parentExecutionId: input.parentExecutionId ?? null,
+      depth: input.depth ?? 0,
+      ...(input.resumedFrom ? { resumedFrom: input.resumedFrom, reuseJson: input.reuseJson ?? null } : {}),
     };
 
     if (!(await repos.executions.createIfAbsent(exec))) return { executionId, deduplicated: true };
+    if (input.noQueue) {
+      await repos.executions.update(executionId, { status: 'queued' });
+      return { executionId, deduplicated: false };
+    }
 
     try {
       await repos.executions.update(executionId, { status: 'queued' });
@@ -241,6 +263,34 @@ export class ExecutionService {
   }
 
   /**
+   * Starts a failed run again from its failed step, with the same data and version:
+   * steps that finished keep their results and are not repeated (no second email).
+   */
+  async resume(executionId: string, actorId: string): Promise<{ executionId: string }> {
+    const { repos } = this.deps;
+    const exec = await repos.executions.get(executionId);
+    if (!exec) throw notFound('Execution not found');
+    if (exec.status !== 'failed' && exec.status !== 'cancelled') throw conflict('Only failed or stopped runs can start again from the failed step');
+    if (exec.isTestRun) throw conflict('Test runs cannot be started again. Run the workflow again from the editor.');
+    if (!exec.resumeJson || !exec.triggerItems) throw conflict('This run did not keep its steps’ results (it is too big, or older than this feature). Use Retry to run it from the start.');
+    const wf = await repos.workflows.get(exec.workflowId);
+    if (!wf) throw notFound('Workflow no longer exists');
+    const pinned: Workflow = { ...wf, publishedVersionId: exec.workflowVersionId, publishedVersion: exec.workflowVersion };
+    const res = await this.start({
+      workflow: pinned,
+      mode: 'published',
+      triggerType: 'retry',
+      triggerNodeId: exec.triggerNodeId ?? undefined,
+      triggerItems: exec.triggerItems,
+      initiatedBy: actorId,
+      retryOf: exec.executionId,
+      resumedFrom: exec.executionId,
+      reuseJson: exec.resumeJson,
+    });
+    return { executionId: res.executionId };
+  }
+
+  /**
    * In-process mode only: runs left "queued"/"running" by a previous process
    * cannot resume (the queue lived in memory), so they are marked failed.
    * With Redis, queued jobs survive and stalled ones are handled by handleLost().
@@ -281,6 +331,104 @@ export class ExecutionService {
     await this.deps.repos.executions.update(id, { status, errorSummary, completedAt, duration, ...(stepCount !== undefined ? { stepCount } : {}) });
     this.emit({ type: 'execution.status', executionId: id, status, errorSummary, duration });
     if (status === 'failed' && this.failureHook) void this.failureHook(id).catch(() => undefined);
+    if (status === 'failed') void this.startErrorWorkflows(id).catch((err) => console.error('[error workflows]', (err as Error).message));
+  }
+
+  /**
+   * “When a workflow fails”: starts every active workflow with that trigger that watches the
+   * failed workflow. Test runs, runs called by another workflow (their caller fails too) and
+   * failures of error workflows themselves never start one, so there are no loops.
+   */
+  async startErrorWorkflows(executionId: string): Promise<string[]> {
+    const { repos, registry } = this.deps;
+    const e = await repos.executions.get(executionId);
+    if (!e || e.status !== 'failed' || e.isTestRun || e.triggerType === 'workflow_error' || e.parentExecutionId) return [];
+    const handlers = await repos.workflows.listActiveByEvent(WORKFLOW_FAILED_EVENT, 50);
+    const started: string[] = [];
+    const steps = await repos.executions.listSteps(executionId).catch(() => []);
+    const failed = steps.find((s) => s.status === 'failed');
+    for (const h of handlers) {
+      if (h.workflowId === e.workflowId || !h.publishedVersionId) continue;
+      const version = await repos.versions.get(h.publishedVersionId);
+      const node = version?.nodes.find((n) => n.type === 'trigger.workflowError' && !n.disabled);
+      if (!node) continue;
+      const scope = String(node.config.scope ?? 'team');
+      const chosen = ((node.config.workflowIds as { workflowId?: string }[] | undefined) ?? []).map((w) => String(w?.workflowId ?? ''));
+      const watches = scope === 'chosen' ? chosen.includes(e.workflowId) : h.department === null || h.department === e.department;
+      if (!watches) continue;
+      try {
+        const r = await this.start({
+          workflow: h,
+          mode: 'published',
+          triggerType: 'workflow_error',
+          triggerNodeId: node.id,
+          triggerItems: [{
+            json: {
+              workflowId: e.workflowId,
+              workflowName: e.workflowName,
+              executionId: e.executionId,
+              error: e.errorSummary ?? 'failed',
+              failedStep: failed?.nodeName ?? null,
+              failedStepError: failed?.error?.message ?? null,
+              triggerType: e.triggerType,
+              department: e.department,
+              failedAt: e.completedAt ?? new Date().toISOString(),
+              url: this.deps.publicBaseUrl ? `${this.deps.publicBaseUrl.replace(/\/$/, '')}/executions/${e.executionId}` : null,
+            },
+          }],
+          initiatedBy: null,
+          idempotencyKey: `failed:${e.executionId}`,
+        });
+        started.push(r.executionId);
+      } catch (err) {
+        console.error(`[error workflows] could not start ${h.workflowId}:`, (err as Error).message);
+      }
+    }
+    return started;
+  }
+
+  /**
+   * “Run another workflow”: runs the published version of `workflowId` (which must start with
+   * “When called by another workflow”) as its own run, right here, and returns what its last
+   * steps output.
+   */
+  private async runChildWorkflow(parent: StoredExecution, workflowId: string, items: Item[], signal: AbortSignal): Promise<{ items: Item[]; executionId: string }> {
+    const depth = (parent.depth ?? 0) + 1;
+    if (depth > MAX_SUBWORKFLOW_DEPTH) throw new NodeError(`Workflows may call other workflows at most ${MAX_SUBWORKFLOW_DEPTH} levels deep`, { code: 'TOO_DEEP' });
+    const wf = await this.deps.repos.workflows.get(workflowId);
+    if (!wf) throw new NodeError('The workflow to run no longer exists', { code: 'WORKFLOW_NOT_FOUND' });
+    if (wf.workflowId === parent.workflowId) throw new NodeError('A workflow cannot run itself', { code: 'SELF_CALL' });
+    // Teams stay apart: only workflows of the same department, or company-wide ones.
+    if (wf.department !== null && wf.department !== parent.department) throw new NodeError(`“${wf.name}” belongs to another team`, { code: 'OTHER_TEAM' });
+    if (!wf.publishedVersionId) throw new NodeError(`“${wf.name}” is not published yet — publish it first`, { code: 'NOT_PUBLISHED' });
+    const version = await this.deps.repos.versions.get(wf.publishedVersionId);
+    const trigger = version?.nodes.find((n) => n.type === 'trigger.workflowCall' && !n.disabled);
+    if (!trigger) throw new NodeError(`“${wf.name}” does not start with “When Called by Another Workflow”`, { code: 'NO_CALL_TRIGGER' });
+
+    const { executionId } = await this.start({
+      workflow: wf,
+      mode: 'published',
+      triggerType: 'workflow',
+      triggerNodeId: trigger.id,
+      triggerItems: items,
+      initiatedBy: parent.initiatedBy,
+      safeTest: parent.safeTest ?? null,
+      parentExecutionId: parent.executionId,
+      depth,
+      noQueue: true,
+    });
+    const stop = () => this.controllers.get(executionId)?.abort(new Error('cancelled'));
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      const ran = await this.runExecution(executionId);
+      const child = await this.deps.repos.executions.get(executionId);
+      if (!ran || child?.status !== 'success') {
+        throw new NodeError(`“${wf.name}” ${child?.status === 'cancelled' ? 'was stopped' : 'failed'}: ${child?.errorSummary ?? 'no details'}`, { code: 'CHILD_FAILED' });
+      }
+      return { items: lastOutputs(ran.definition, ran.result), executionId };
+    } finally {
+      signal.removeEventListener('abort', stop);
+    }
   }
 
   private failureHook: ((executionId: string) => Promise<unknown>) | null = null;
@@ -306,15 +454,24 @@ export class ExecutionService {
   }
 
   private servicesFor(exec: StoredExecution): NodeServices {
+    const self = this;
     const { credentials, http, runCode, waitMaxMs } = this.deps;
     const dept = exec.department;
     const runner = this.agentRunner;
+    const safe = exec.safeTest ?? null;
     let answered = false;
     return {
-      agent: runner ? (req) => runner(exec, req) : undefined,
-      http,
+      // Safe test: the AI Agent may look things up but never act.
+      agent: runner ? (req) => runner(exec, safe ? { ...req, allowActions: false } : req) : undefined,
+      http: safe ? safeTestHttp(http) : http,
+      safeTest: safe ?? undefined,
       runCode,
-      firestore: credentials ? (id) => credentials.firestoreAccess(id, dept) : undefined,
+      runWorkflow: (workflowId, items, signal) => self.runChildWorkflow(exec, workflowId, items, signal),
+      readFile: async (file, want) => readFileContent({ ...file, data: Buffer.from(file.data) }, want),
+      firestore: credentials ? async (id) => {
+        const access = await credentials.firestoreAccess(id, dept);
+        return safe ? safeTestFirestore(access) : access;
+      } : undefined,
       googleToken: credentials ? (id) => credentials.googleToken(id, dept) : undefined,
       ai: credentials ? (id, req) => credentials.ai(id, dept, req) : undefined,
       aiImage: credentials ? (id, req) => credentials.aiImage(id, dept, req) : undefined,
@@ -347,15 +504,20 @@ export class ExecutionService {
 
   /** Queue worker: runs one execution end-to-end. */
   async process(executionId: string) {
+    await this.runExecution(executionId);
+  }
+
+  /** Runs one execution end-to-end; returns the engine result (null when it did not run). */
+  private async runExecution(executionId: string): Promise<{ result: RunResult; definition: WorkflowDefinition } | null> {
     const { repos, registry } = this.deps;
     const exec = await repos.executions.get(executionId);
-    if (!exec) return;
+    if (!exec) return null;
     if (exec.status === 'running' || exec.status === 'waiting') {
       // Picked up again after a crash: never re-run nodes that may have had side effects.
       await this.finalize(executionId, 'failed', 'The worker stopped during the run', exec.startedAt, exec.stepCount);
-      return;
+      return null;
     }
-    if (exec.status !== 'queued' && exec.status !== 'pending') return; // cancelled meanwhile
+    if (exec.status !== 'queued' && exec.status !== 'pending') return null; // cancelled meanwhile
 
     const ctrl = new AbortController();
     this.controllers.set(executionId, ctrl);
@@ -388,6 +550,7 @@ export class ExecutionService {
         triggerNodeId: exec.triggerNodeId ?? undefined,
         triggerItems: exec.triggerItems ?? [],
         untilNodeId: exec.untilNodeId ?? undefined,
+        reuse: exec.reuseJson ? JSON.parse(exec.reuseJson) : undefined,
         signal: ctrl.signal,
         hooks: {
           onStepStart: (s) => saveStep(s, 'step.started'),
@@ -398,6 +561,8 @@ export class ExecutionService {
         },
       });
 
+      await repos.executions.update(executionId, keepForLater(exec, result)).catch((err) => console.error('[executions] could not keep search data', (err as Error).message));
+
       if (result.status === 'cancelled' && timedOut) {
         await this.finalize(executionId, 'failed', `Execution timed out after ${effectiveTimeout} ms`, startedAt, stepCount);
       } else if (result.status === 'success') {
@@ -407,14 +572,86 @@ export class ExecutionService {
         const summary = result.status === 'cancelled' ? 'Cancelled by user' : `${failed?.nodeName ?? 'Node'}: ${result.error?.message ?? 'failed'}`;
         await this.finalize(executionId, result.status, summary, startedAt, stepCount);
       }
+      return { result, definition };
     } catch (err) {
       const message = err instanceof WorkflowValidationError ? err.message : `Engine error: ${(err as Error).message}`;
       await this.finalize(executionId, 'failed', message.slice(0, 1000), startedAt, stepCount).catch(() => undefined);
+      return null;
     } finally {
       clearTimeout(timer);
       this.controllers.delete(executionId);
     }
   }
+}
+
+/** The largest kept step results for “start again from the failed step”. Bigger runs can only be retried from the start. */
+export const MAX_RESUME_BYTES = 600 * 1024;
+
+/**
+ * After a run: its search tokens (secret-looking fields left out), and for failed published
+ * runs, what each finished step output so the run can start again from the failed step.
+ */
+export function keepForLater(exec: StoredExecution, result: RunResult): Partial<StoredExecution> {
+  const data = [exec.triggerItems?.map((i) => i.json) ?? [], ...Object.values(result.outputs).map((o) => Object.values(o).map((l) => l.map((i) => i.json)))];
+  const out: Partial<StoredExecution> = { searchTokens: searchTokensOf(redactSecrets(data)) };
+  if (result.status !== 'success' && !exec.isTestRun && !exec.untilNodeId) {
+    const done = new Set(result.steps.filter((s) => s.status === 'success').map((s) => s.nodeId));
+    const kept = Object.fromEntries(Object.entries(result.outputs).filter(([id]) => done.has(id)));
+    const json = JSON.stringify(kept);
+    // Firestore documents hold at most 1 MB, together with the trigger data.
+    const room = 900 * 1024 - JSON.stringify(exec.triggerItems ?? []).length;
+    out.resumeJson = done.size && json.length <= Math.min(MAX_RESUME_BYTES, room) ? json : null;
+  }
+  return out;
+}
+
+/**
+ * What a called workflow sends back: the items of its last steps (steps that ran and have
+ * no line going out of them), in the order they ran.
+ */
+export function lastOutputs(def: WorkflowDefinition, result: RunResult): Item[] {
+  const hasLineOut = new Set(def.connections.map((c) => c.source));
+  const ran = result.steps.filter((s) => s.status === 'success').map((s) => s.nodeId);
+  const sinks = [...new Set(ran)].filter((id) => !hasLineOut.has(id));
+  const pick = sinks.length ? sinks : ran.slice(-1);
+  return pick.flatMap((id) => result.outputs[id]?.main ?? Object.values(result.outputs[id] ?? {}).flat());
+}
+
+/**
+ * Safe test mode: only reading requests go out. Anything that could send or change
+ * something elsewhere (POST/PUT/PATCH/DELETE) is answered here with a note instead.
+ * Gmail sending is allowed: the Gmail step already sends it to the person testing.
+ */
+export function safeTestHttp(http: SafeHttpClient): SafeHttpClient {
+  return {
+    async request(req) {
+      const method = req.method.toUpperCase();
+      const gmailSend = /^https:\/\/gmail\.googleapis\.com\/gmail\/v1\/users\/me\/messages\/send$/.test(req.url);
+      if (['GET', 'HEAD', 'OPTIONS'].includes(method) || gmailSend) return http.request(req);
+      return {
+        status: 200,
+        statusText: 'OK (safe test)',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ safeTest: `Not sent: safe test mode skipped this ${method} request.` }),
+        url: req.url,
+      };
+    },
+  };
+}
+
+/** Safe test mode: Firebase reads work, writes are skipped (nothing changes in the PMS). */
+export function safeTestFirestore(access: FirestoreAccess): FirestoreAccess {
+  let n = 0;
+  return {
+    get: (p) => access.get(p),
+    query: (c, o) => access.query(c, o),
+    async create(collection, _data, docId) {
+      const id = docId ?? `safe-test-${++n}`;
+      return { id, path: `${collection}/${id}` };
+    },
+    async update() {},
+    async delete() {},
+  };
 }
 
 function pickTrigger(def: WorkflowDefinition, registry: NodeRegistry, triggerType: TriggerType): string | undefined {

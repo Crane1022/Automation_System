@@ -145,6 +145,131 @@ function xlsx(data: Buffer) {
   return out.join('\n');
 }
 
+/* ------------------------------------------------------------------- tables (rows) */
+
+/** Splits CSV / TSV text into rows (quotes, "" escapes and new lines in quotes are handled). */
+export function csvRows(text: string): string[][] {
+  const src = text.replace(/^\uFEFF/, '');
+  const firstLine = src.split(/\r?\n/, 1)[0] ?? '';
+  const counts = { ',': 0, ';': 0, '\t': 0 } as Record<string, number>;
+  let q = false;
+  for (const ch of firstLine) {
+    if (ch === '"') q = !q;
+    else if (!q && ch in counts) counts[ch]!++;
+  }
+  const delim = (Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[1] ? Object.entries(counts).sort((a, b) => b[1] - a[1])[0]![0] : ',');
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQ = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]!;
+    if (inQ) {
+      if (ch === '"' && src[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else if (ch === '"') inQ = false;
+      else cell += ch;
+    } else if (ch === '"' && cell === '') inQ = true;
+    else if (ch === delim) {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && src[i + 1] === '\n') i++;
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else cell += ch;
+  }
+  if (cell !== '' || row.length) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows.filter((r) => r.some((c) => c.trim() !== ''));
+}
+
+const colIndex = (ref: string) => {
+  const letters = /^[A-Z]+/.exec(ref)?.[0] ?? 'A';
+  let n = 0;
+  for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n - 1;
+};
+
+/** The rows of one tab of an .xlsx file (cells keep their columns, empty ones included). */
+export function xlsxRows(data: Buffer, sheetName = ''): { rows: string[][]; sheets: string[] } {
+  const files = unzip(data);
+  const shared: string[] = [];
+  const ss = files.get('xl/sharedStrings.xml')?.toString('utf8') ?? '';
+  for (const si of ss.match(/<si>[\s\S]*?<\/si>/g) ?? []) shared.push(unescapeXml((si.match(/<t[^>]*>([\s\S]*?)<\/t>/g) ?? []).map((t) => t.replace(/<[^>]+>/g, '')).join('')));
+  const wb = files.get('xl/workbook.xml')?.toString('utf8') ?? '';
+  const sheets = [...wb.matchAll(/<sheet [^>]*name="([^"]+)"[^>]*r:id="([^"]+)"/g)].map((m) => ({ name: unescapeXml(m[1]!), rid: m[2]! }));
+  const rels = files.get('xl/_rels/workbook.xml.rels')?.toString('utf8') ?? '';
+  const target = (rid: string) => {
+    const t = new RegExp(`<Relationship [^>]*Id="${rid}"[^>]*Target="([^"]+)"`).exec(rels)?.[1] ?? new RegExp(`<Relationship [^>]*Target="([^"]+)"[^>]*Id="${rid}"`).exec(rels)?.[1];
+    return t ? `xl/${t.replace(/^\/?xl\//, '').replace(/^\//, '')}` : '';
+  };
+  const names = sheets.map((s) => s.name);
+  const pick = sheetName ? sheets.find((s) => s.name.toLowerCase() === sheetName.toLowerCase()) : sheets[0];
+  if (sheetName && !pick) throw new ExtractError(`There is no tab “${sheetName}”. Tabs: ${names.join(', ')}`);
+  const path = pick ? target(pick.rid) : '';
+  const xml = (path && files.get(path)?.toString('utf8')) || files.get('xl/worksheets/sheet1.xml')?.toString('utf8') || '';
+  const rows: string[][] = [];
+  for (const r of xml.match(/<row[\s\S]*?<\/row>/g) ?? []) {
+    const row: string[] = [];
+    let next = 0;
+    for (const c of r.matchAll(/<c ([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+      const attrs = c[1] ?? '';
+      const inner = c[2] ?? '';
+      const ref = /(?:^|\s)r="([A-Z]+\d+)"/.exec(attrs)?.[1];
+      const idx = ref ? colIndex(ref) : next;
+      const v = /<v>([\s\S]*?)<\/v>/.exec(inner)?.[1] ?? /<t[^>]*>([\s\S]*?)<\/t>/.exec(inner)?.[1] ?? '';
+      while (row.length < idx) row.push('');
+      row[idx] = /(?:^|\s)t="s"/.test(attrs) ? shared[Number(v)] ?? '' : unescapeXml(v);
+      next = idx + 1;
+    }
+    rows.push(row);
+  }
+  return { rows, sheets: names };
+}
+
+/** Rows → objects, using the header row's names (empty names become “Column 3”, repeats get “ 2”). */
+export function rowsToObjects(rows: string[][], headerRow = 1): Record<string, string>[] {
+  const header = rows[headerRow - 1] ?? [];
+  const seen = new Map<string, number>();
+  const names = header.map((h, i) => {
+    let n = String(h ?? '').trim() || `Column ${i + 1}`;
+    const k = seen.get(n) ?? 0;
+    seen.set(n, k + 1);
+    if (k) n = `${n} ${k + 1}`;
+    return n;
+  });
+  const width = Math.max(names.length, ...rows.slice(headerRow).map((r) => r.length));
+  for (let i = names.length; i < width; i++) names.push(`Column ${i + 1}`);
+  return rows
+    .slice(headerRow)
+    .filter((r) => r.some((c) => String(c ?? '').trim() !== ''))
+    .map((r) => Object.fromEntries(names.map((n, i) => [n, String(r[i] ?? '').trim()])));
+}
+
+/** What the “Read a File” step gets: the text, or the rows of a CSV / Excel file. */
+export function readFileContent(file: { name: string; mimeType: string; data: Buffer }, want: { as: 'text' | 'rows'; sheet?: string; headerRow?: number }) {
+  const ext = (file.name.split('.').pop() ?? '').toLowerCase();
+  const isCsv = ['csv', 'tsv'].includes(ext) || /text\/(csv|tab-separated-values)/.test(file.mimeType);
+  const isXlsx = ext === 'xlsx' || file.mimeType.includes('spreadsheetml');
+  if (want.as === 'rows') {
+    if (file.data.length > MAX_UPLOAD_BYTES) throw new ExtractError('The file is larger than 10 MB.');
+    if (isCsv) return { kind: 'csv' as const, rows: rowsToObjects(csvRows(decodeText(file.data)), want.headerRow ?? 1) };
+    if (isXlsx) {
+      const { rows, sheets } = xlsxRows(file.data, want.sheet ?? '');
+      return { kind: 'xlsx' as const, rows: rowsToObjects(rows, want.headerRow ?? 1), sheets };
+    }
+    if (ext === 'xls') throw new ExtractError('Old Excel files (.xls) can’t be read. Open it and “Save as” .xlsx.');
+    throw new ExtractError('Only CSV and Excel (.xlsx) files can be read as rows. Choose “Text” for this file.');
+  }
+  return extractText(file.name, file.mimeType, file.data);
+}
+
 /* ----------------------------------------------------------------------- PDF */
 
 interface PdfObj {

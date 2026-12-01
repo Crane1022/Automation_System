@@ -78,6 +78,7 @@ export function buildContext(config: Config, repos: Repositories, verifier: Toke
     runCode: createCodeSandbox({ memoryMb: config.CODE_MAX_MEMORY_MB, timezone: config.CODE_TIMEZONE }),
     timeoutMs: config.EXECUTION_TIMEOUT_MS,
     waitMaxMs: config.WAIT_MAX_MS,
+    publicBaseUrl: config.PUBLIC_BASE_URL,
   });
 
   const browser = config.ASSISTANT_BROWSER ? new BrowserSessions(opts.browserLauncher ?? playwrightLauncher(), config.ASSISTANT_FILES_DIR) : null;

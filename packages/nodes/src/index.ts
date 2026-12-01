@@ -18,3 +18,8 @@ export * from './nodes/ai.js';
 export * from './nodes/chatbot.js';
 export { aiPicture, loadPictures, pictureIds, pictureRefs, pictureSize, closestAspect, ASPECT_RATIOS, PICTURE_TYPES } from './nodes/pictures.js';
 export * from './nodes/custom-step.js';
+export * from './nodes/transform.js';
+export { readDate, ZonedDate, difference as dateDifference } from './nodes/zoned-date.js';
+export * from './nodes/messaging.js';
+export * from './nodes/flow.js';
+export * from './nodes/file.js';

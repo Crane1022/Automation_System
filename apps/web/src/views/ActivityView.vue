@@ -35,6 +35,7 @@ const LABELS: Record<string, string> = {
   'workflow.share': 'changed who a workflow is shared with',
   'execution.cancel': 'stopped a run',
   'execution.retry': 'retried a run',
+  'execution.resume': 'started a run again from its failed step',
   'credential.create': 'added a connection',
   'credential.update': 'changed a connection',
   'credential.delete': 'removed a connection',

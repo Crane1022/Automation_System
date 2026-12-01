@@ -106,11 +106,12 @@ export function createMemoryRepositories(): Repositories {
         const all = [...executions.values()].filter((e) => matches(e, f)).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.executionId.localeCompare(a.executionId));
         const start = cursor ? all.findIndex((e) => e.executionId === cursor) + 1 : 0;
         const page = all.slice(start, start + limit);
-        const items = page.map(({ triggerItems, triggerNodeId, definitionJson, untilNodeId, webhookResponseJson, ...pub }) => clone(pub));
+        const items = page.map(({ triggerItems, triggerNodeId, definitionJson, untilNodeId, webhookResponseJson, searchTokens, resumeJson, reuseJson, depth, ...pub }) => ({ ...clone(pub), resumable: !!resumeJson }));
         return { items, nextCursor: start + limit < all.length ? page[page.length - 1].executionId : null };
       },
       async count(f) { return [...executions.values()].filter((e) => matches(e, f)).length; },
       async listByStatus(statuses, limit) { return [...executions.values()].filter((e) => statuses.includes(e.status)).slice(0, limit).map(clone); },
+      async search(token, limit) { return [...executions.values()].filter((e) => (e.searchTokens ?? []).includes(token)).slice(0, limit).map(clone); },
       async upsertStep(s) {
         if (!steps.has(s.executionId)) steps.set(s.executionId, new Map());
         steps.get(s.executionId)!.set(s.stepId, clone(s));

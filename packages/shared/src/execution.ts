@@ -14,7 +14,12 @@ export const TERMINAL_STATUSES: ExecutionStatus[] = ['success', 'failed', 'cance
 /** Node steps also have "skipped" (branch not taken / no input items). */
 export type StepStatus = 'running' | 'success' | 'failed' | 'skipped' | 'cancelled';
 
-export type TriggerType = 'manual' | 'webhook' | 'schedule' | 'http_event' | 'retry';
+export type TriggerType = 'manual' | 'webhook' | 'schedule' | 'http_event' | 'retry' | 'workflow' | 'workflow_error';
+
+/** Marker kept in Workflow.eventTriggers for workflows with a “When a workflow fails” trigger (found fast on a failure). */
+export const WORKFLOW_FAILED_EVENT = '__workflow_failed';
+/** “Run another workflow” may go at most this many levels deep. */
+export const MAX_SUBWORKFLOW_DEPTH = 3;
 
 export interface Execution {
   executionId: string;
@@ -39,6 +44,14 @@ export interface Execution {
   errorSummary: string | null;
   /** Counts kept on the parent so list pages need no subcollection reads. */
   stepCount: number;
+  /** A failed run that can start again from its failed step (the earlier steps' results were kept). */
+  resumable?: boolean;
+  /** Started again from the failed step of this run (earlier steps were not repeated). */
+  resumedFrom?: string | null;
+  /** Started by “Run another workflow”: the run that called it. */
+  parentExecutionId?: string | null;
+  /** Safe test run: emails went to this person, and writes / sends were skipped. */
+  safeTest?: { emailTo: string } | null;
 }
 
 export interface StepError {

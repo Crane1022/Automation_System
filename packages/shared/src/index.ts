@@ -16,3 +16,4 @@ export * from './approvals.js';
 export * from './knowledge.js';
 export * from './performance.js';
 export * from './custom-steps.js';
+export * from './search.js';

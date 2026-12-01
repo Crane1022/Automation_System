@@ -24,6 +24,9 @@ const emit = defineEmits<{ select: [nodeId: string]; close: []; cancel: [] }>();
       <button class="btn-ghost btn-icon" :class="{ 'ml-auto': !execution }" aria-label="Hide panel" @click="emit('close')"><ChevronDown class="size-4" /></button>
     </header>
     <div class="flex-1 overflow-y-auto">
+      <div v-if="execution?.safeTest" class="mx-3 mt-2 rounded-md bg-warn-soft text-warn text-[12px] px-3 py-1.5">
+        <b>Safe test.</b> Emails went to {{ execution.safeTest.emailTo }}. Firebase and Sheets writes and HTTP POST/PUT/DELETE requests were skipped.
+      </div>
       <div v-if="error" class="m-3 rounded-md bg-bad-soft text-bad text-[13px] p-3">
         <b>The run could not start.</b> {{ error }}
         <span v-if="/Redis/.test(error)" class="block text-[12px] mt-1 text-ink/70">
@@ -44,7 +47,7 @@ const emit = defineEmits<{ select: [nodeId: string]; close: []; cancel: [] }>();
             <td class="px-3 py-1.5"><StatusBadge :status="s.status" /></td>
             <td class="px-3 py-1.5 text-[12px] text-muted tabular-nums">{{ formatDuration(s.duration) }}</td>
             <td class="px-3 py-1.5 text-[12px] text-muted">{{ s.attempt > 1 ? `${s.attempt} attempts` : '' }}</td>
-            <td class="px-3 py-1.5 text-[12px] text-bad truncate max-w-[360px]">{{ s.error?.message }}</td>
+            <td class="px-3 py-1.5 text-[12px] truncate max-w-[360px]" :class="s.status === 'success' ? 'text-warn' : 'text-bad'">{{ s.error?.message }}</td>
           </tr>
         </tbody>
       </table>

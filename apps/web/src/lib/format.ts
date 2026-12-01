@@ -37,4 +37,6 @@ export const triggerLabels: Record<string, string> = {
   schedule: 'Schedule',
   http_event: 'HTTP event',
   retry: 'Retry',
+  workflow: 'Called by a workflow',
+  workflow_error: 'A workflow failed',
 };

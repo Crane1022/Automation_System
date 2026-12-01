@@ -1,4 +1,5 @@
-import type { Credential, Workflow, WorkflowConnection, WorkflowDefinition, WorkflowNode } from '@widebed/shared';
+import type { Credential, StickyNote, Workflow, WorkflowConnection, WorkflowDefinition, WorkflowNode } from '@widebed/shared';
+import { DATE_FORMATS } from '@widebed/nodes';
 import { parseFormula, parsePath } from '@widebed/engine';
 
 /**
@@ -440,6 +441,67 @@ function chatbotFrom(n: N8nNode, parts: AgentParts | undefined, cv: (v: unknown,
   };
 }
 
+/** n8n Edit Fields (Set) v1–v3 → Edit Fields. */
+function editFieldsFrom(p: any, cv: (v: unknown, field: string) => unknown): Converted | { unsupported: string } {
+  if (p.mode === 'raw') return { unsupported: 'Edit Fields in JSON mode has no equivalent — use the fields list (or a Code step)' };
+  const fields: { key: string; value: unknown }[] = [];
+  const push = (name: unknown, value: unknown) => {
+    if (typeof name === 'string' && name.trim()) fields.push({ key: name.trim(), value: cv(value, name) });
+  };
+  for (const a of p.assignments?.assignments ?? []) push(a?.name, a?.value);
+  for (const f of p.fields?.values ?? []) push(f?.name, f?.stringValue ?? f?.numberValue ?? f?.booleanValue ?? f?.arrayValue ?? f?.objectValue ?? '');
+  for (const kind of ['string', 'number', 'boolean']) for (const v of p.values?.[kind] ?? []) push(v?.name, v?.value);
+  const include = p.include ?? (p.keepOnlySet ? 'none' : p.includeOtherFields === false ? 'none' : 'all');
+  const notes: string[] = [];
+  let keepOthers = include !== 'none';
+  let remove = '';
+  if (include === 'selected') {
+    keepOthers = false;
+    notes.push(`n8n kept only some other fields (${String(p.includeFields ?? '')}) — add them to “Fields to set”, e.g. name → {{ $json.name }}.`);
+  } else if (include === 'except') {
+    remove = String(p.excludeFields ?? '');
+  }
+  if (p.options?.dotNotation === false) notes.push('n8n treated dots in names as normal characters; here “a.b” makes a field b inside a.');
+  return { type: 'data.editFields', config: { fields, keepOthers, rename: [], remove }, notes };
+}
+
+const N8N_UNITS: Record<string, string> = { minutes: 'minutes', hours: 'hours', days: 'days', weeks: 'weeks', months: 'months', years: 'years', quarters: 'months' };
+
+/** n8n Date & Time v2 → Date & Time. */
+function dateTimeFrom(p: any, cv: (v: unknown, field: string) => unknown, warn: (m: string) => void, name: string): Converted | { unsupported: string } {
+  const op = String(p.operation ?? 'getCurrentDate');
+  const saveAs = String(p.outputFieldName ?? 'date');
+  const format = (f: unknown, custom: unknown) => {
+    const v = String(f ?? '');
+    const fmt = (v === 'custom' ? String(custom ?? '') : v).replace(/^=/, '');
+    if (!fmt) return { format: 'ISO' };
+    return DATE_FORMATS.some((d) => d.value === fmt) ? { format: fmt } : { format: 'custom', customFormat: fmt };
+  };
+  if (op === 'getCurrentDate') return { type: 'data.dateTime', config: { action: 'now', format: p.includeTime === false ? 'yyyy-MM-dd' : 'ISO', saveAs } };
+  if (op === 'addToDate' || op === 'subtractFromDate') {
+    const unit = N8N_UNITS[String(p.timeToAdd ?? p.timeToSubtract ?? 'days')];
+    if (!unit) return { unsupported: `Time unit “${p.timeToAdd ?? p.timeToSubtract}” has no equivalent` };
+    let amount = cv(p.duration ?? 1, 'Duration');
+    if (p.timeToAdd === 'quarters' || p.timeToSubtract === 'quarters') {
+      amount = Number(amount) * 3;
+      warn(`${name}: quarters became 3 months each.`);
+    }
+    return { type: 'data.dateTime', config: { action: 'add', direction: op === 'addToDate' ? 'add' : 'subtract', date: cv(p.magnitude ?? '', 'Date'), amount: String(amount), unit, format: 'ISO', saveAs: String(p.outputFieldName ?? 'newDate') } };
+  }
+  if (op === 'formatDate') {
+    return { type: 'data.dateTime', config: { action: 'format', date: cv(p.date ?? '', 'Date'), ...format(p.format, p.customFormat), saveAs: String(p.outputFieldName ?? 'formattedDate') } };
+  }
+  if (op === 'getTimeBetweenDates') {
+    const units: string[] = Array.isArray(p.units) ? p.units : ['days'];
+    if (units.length > 1) warn(`${name}: n8n gave several units (${units.join(', ')}); only “${units[0]}” is kept.`);
+    const unit = N8N_UNITS[units[0] ?? 'days'] ?? 'days';
+    return { type: 'data.dateTime', config: { action: 'between', date: cv(p.startDate ?? '', 'Start date'), date2: cv(p.endDate ?? '', 'End date'), unit, saveAs: String(p.outputFieldName ?? 'timeDifference') } };
+  }
+  return { unsupported: `Date & Time “${op}” has no equivalent yet` };
+}
+
+const STICKY_FROM_N8N: Record<number, string> = { 1: 'yellow', 2: 'yellow', 3: 'pink', 4: 'green', 5: 'blue', 6: 'pink', 7: 'gray' };
+
 function convertNode(n: N8nNode, timezone: string, warn: (m: string) => void, sub?: AgentParts, needs: () => void = () => {}): Converted | { unsupported: string } {
   const p = n.parameters ?? {};
   const cv = (v: unknown, field: string) => convertValue(v, warn, `${n.name} › ${field}`);
@@ -569,8 +631,32 @@ function convertNode(n: N8nNode, timezone: string, warn: (m: string) => void, su
       if (p.resume && p.resume !== 'timeInterval') return { unsupported: 'Only “wait for a time interval” can be converted' };
       return { type: 'logic.wait', config: { amount: Number(p.amount ?? 1), unit: ['seconds', 'minutes', 'hours'].includes(p.unit) ? p.unit : 'hours' } };
     }
-    case 'splitOut':
-      return { type: 'logic.loop', config: { mode: 'list', list: `{{ $json["${String(p.fieldToSplitOut ?? 'items')}"] }}`, itemKey: 'item', keepParent: p.include !== 'noOtherFields' } };
+    case 'splitOut': {
+      const field = String(p.fieldToSplitOut ?? 'items').split(',')[0]!.trim();
+      if (String(p.fieldToSplitOut ?? '').includes(',')) warn(`${n.name}: only the first list field (${field}) is split.`);
+      return { type: 'logic.splitOut', config: { field, saveAs: String(p.options?.destinationFieldName ?? ''), keepOthers: p.include !== 'noOtherFields' } };
+    }
+    case 'summarize': {
+      const totals = ((p.fieldsToSummarize?.values ?? []) as any[]).map((v) => {
+        const kind = ({ count: 'count', countUnique: 'countUnique', sum: 'sum', average: 'average', min: 'min', max: 'max', append: 'list', concatenate: 'join' } as Record<string, string>)[String(v.aggregation ?? 'count')];
+        return kind ? { kind, field: String(v.field ?? ''), as: `${v.aggregation}_${v.field ?? ''}`.replace(/_$/, '') } : null;
+      });
+      if (!totals.length || totals.some((t) => !t)) return { unsupported: 'This Summarize setting has no equivalent' };
+      return { type: 'logic.groupSum', config: { groupBy: String(p.fieldsToSplitBy ?? ''), totals, decimals: -1 } };
+    }
+    case 'executeWorkflowTrigger':
+      return { type: 'trigger.workflowCall', config: { testData: '{}' } };
+    case 'executeWorkflow':
+      warn(`${n.name}: choose the workflow to run (n8n workflow ids don’t carry over). Import that workflow too and start it with “When Called by Another Workflow”.`);
+      return { type: 'util.runWorkflow', config: { workflowId: '', mode: p.mode === 'each' ? 'each' : 'all', result: p.options?.waitForSubWorkflow === false ? 'same' : 'returned' } };
+    case 'errorTrigger':
+      return { type: 'trigger.workflowError', config: { scope: 'team', workflowIds: [] }, notes: ['Publish and activate it: it starts when any workflow of the team fails.'] };
+    case 'telegram': {
+      if ((p.resource ?? 'message') !== 'message' || (p.operation ?? 'sendMessage') !== 'sendMessage') return { unsupported: `Telegram “${p.operation}” is not supported yet (only sending messages)` };
+      needs();
+      return { type: 'comm.telegram', config: { chatId: cv(p.chatId ?? '', 'Chat ID'), text: cv(p.text ?? '', 'Text'), format: p.additionalFields?.parse_mode === 'HTML' ? 'HTML' : 'plain', silent: !!p.additionalFields?.disable_notification }, notes: ['Create an “API key / token” connection for api.telegram.org with the bot token.'] };
+    }
+
     case 'code': {
       if (p.language && p.language !== 'javaScript') return { unsupported: 'Only JavaScript Code nodes can be converted' };
       const code = String(p.jsCode ?? '');
@@ -601,6 +687,26 @@ function convertNode(n: N8nNode, timezone: string, warn: (m: string) => void, su
       }
       return { unsupported: `Gmail operation “${op}” is not supported yet` };
     }
+    case 'set':
+      return editFieldsFrom(p, cv);
+    case 'sort': {
+      if ((p.type ?? 'simple') !== 'simple') return { unsupported: 'Only the simple Sort (by fields) can be converted' };
+      const list: any[] = p.sortFieldsUi?.sortField ?? [];
+      if (!list.length) return { unsupported: 'Sort has no fields' };
+      if (list.length > 2) warn(`${n.name}: only the first two sort fields were kept.`);
+      const dir = (o: unknown) => (o === 'descending' ? 'desc' : 'asc');
+      return { type: 'logic.sort', config: { field: String(list[0].fieldName ?? ''), order: dir(list[0].order), kind: 'auto', thenBy: String(list[1]?.fieldName ?? ''), thenOrder: dir(list[1]?.order) } };
+    }
+    case 'removeDuplicates': {
+      if (p.operation && p.operation !== 'removeDuplicateInputItems') return { unsupported: `Remove Duplicates “${p.operation}” (across runs) has no equivalent yet` };
+      const compare = p.compare ?? 'allFields';
+      if (compare === 'allFieldsExcept') return { unsupported: 'Remove Duplicates “all fields except” has no equivalent' };
+      const raw = p.fieldsToCompare;
+      const fields = typeof raw === 'string' ? raw : Array.isArray(raw?.fields) ? raw.fields.map((f: any) => f.fieldName).filter(Boolean).join(', ') : '';
+      return { type: 'logic.removeDuplicates', config: { compare: compare === 'selectedFields' ? 'fields' : 'all', fields, keep: 'first', ignoreCase: false, skipEmpty: false } };
+    }
+    case 'dateTime':
+      return dateTimeFrom(p, cv, warn, n.name);
     case 'noOp':
       return { type: 'logic.filter', config: { conditions: [{ left: 'x', operator: 'isNotEmpty', right: '' }], combine: 'and' }, notes: ['“No operation” converted to a Filter that keeps everything.'] };
     case 'googleSheets':
@@ -616,6 +722,17 @@ export function convertN8n(file: any): ImportResult {
   const timezone = typeof file?.settings?.timezone === 'string' ? file.settings.timezone : 'Asia/Kuala_Lumpur';
   const allNodes: N8nNode[] = (file.nodes ?? []).filter((n: any) => n?.type && n.type !== 'n8n-nodes-base.stickyNote');
   if (!allNodes.length) throw new ImportError('The n8n file has no nodes');
+  const stickyNotes: StickyNote[] = (file.nodes ?? [])
+    .filter((n: any) => n?.type === 'n8n-nodes-base.stickyNote')
+    .slice(0, 100)
+    .map((n: any, i: number) => ({
+      id: `sticky_${i + 1}`,
+      text: String(n.parameters?.content ?? '').replace(/^#+\s*/gm, '').slice(0, 5000),
+      position: { x: Math.round((n.position?.[0] ?? 0) * 1.6), y: Math.round((n.position?.[1] ?? 0) * 1.1) },
+      width: Math.min(1600, Math.max(120, Math.round(Number(n.parameters?.width ?? 240) * 1.3))),
+      height: Math.min(1600, Math.max(60, Math.round(Number(n.parameters?.height ?? 160)))),
+      color: (STICKY_FROM_N8N[Number(n.parameters?.color ?? 1)] ?? 'yellow') as StickyNote['color'],
+    }));
 
   // AI sub-nodes (chat model, memory, tools) connect to an AI Agent with ai_* connections
   // instead of "main". They become part of the agent's AI Chatbot step, not steps of their own.
@@ -688,6 +805,13 @@ export function convertN8n(file: any): ImportResult {
         node = { id, type: res.type, name: n.name, position, config: res.config };
         outputs = res.outputs ?? ['main'];
         inputs = res.inputs ?? ['main'];
+        const onErr = (n as any).onError ?? ((n as any).continueOnFail ? 'continueRegularOutput' : undefined);
+        if (onErr === 'continueErrorOutput' && !res.type.startsWith('trigger.')) {
+          node.onError = 'errorOutput';
+          outputs = [...outputs, 'error'];
+        } else if (onErr === 'continueRegularOutput' && !res.type.startsWith('trigger.')) {
+          node.onError = 'continue';
+        }
         report.converted.push({ name: n.name, from: n.type, to: res.type });
         res.notes?.forEach((m) => warn(`${n.name}: ${m}`));
       }
@@ -736,7 +860,7 @@ export function convertN8n(file: any): ImportResult {
     name: String(file.name ?? 'Imported from n8n').slice(0, 120),
     description: `Imported from n8n${file.id ? ` (id ${file.id})` : ''}`,
     tags: ['imported', 'n8n'],
-    definition: { schemaVersion: 1, nodes, connections, settings: {} },
+    definition: { schemaVersion: 1, nodes, connections, settings: stickyNotes.length ? { stickyNotes } : {} },
     report,
   };
 }

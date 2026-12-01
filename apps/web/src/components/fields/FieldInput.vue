@@ -100,6 +100,23 @@ watch(() => props.field.type, (t) => t === 'credential' && creds.load().catch(()
 const credOptions = computed(() => (props.field.credentialProvider ? creds.byProvider(props.field.credentialProvider) : []));
 const credLabel = computed(() => PROVIDER_LABELS[props.field.credentialProvider as CredentialProvider] ?? 'connection');
 
+/** workflow fields: the workflows this person can see (for “Run another workflow”). */
+const editorCtx = inject<{ workflowId: ComputedRef<string> } | null>('wbFormula', null);
+const workflows = ref<{ workflowId: string; name: string; publishedVersion: number | null }[] | null>(null);
+async function loadWorkflows() {
+  if (workflows.value) return;
+  try {
+    const res = await api<{ items: { workflowId: string; name: string; publishedVersion: number | null }[] }>('/workflows', { quiet: true });
+    const self = editorCtx?.workflowId.value;
+    workflows.value = res.items.filter((w) => w.workflowId !== self).sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    workflows.value = [];
+  }
+}
+const needsWorkflows = computed(() => props.field.type === 'workflow' || (props.field.type === 'list' && !!props.field.itemFields?.some((f) => f.type === 'workflow')));
+watch(needsWorkflows, (n) => n && loadWorkflows(), { immediate: true });
+const workflowName = (id: unknown) => workflows.value?.find((w) => w.workflowId === id)?.name;
+
 /** list fields: small records (e.g. the sheets an AI Chatbot may search). */
 type Rec = Record<string, unknown>;
 const records = computed<Rec[]>(() => (Array.isArray(value.value) ? (value.value as Rec[]) : []));
@@ -235,17 +252,34 @@ const jsonError = computed(() => {
       </p>
     </template>
 
+    <!-- Another workflow -->
+    <template v-else-if="field.type === 'workflow'">
+      <select v-model="value" class="input" :disabled="readonly">
+        <option value="">Choose a workflow…</option>
+        <option v-for="w in workflows ?? []" :key="w.workflowId" :value="w.workflowId">{{ w.name }}{{ w.publishedVersion ? '' : ' (not published)' }}</option>
+        <option v-if="value && workflows && !workflowName(value)" :value="value">A workflow you cannot see</option>
+      </select>
+    </template>
+
     <!-- List of small records -->
     <div v-else-if="field.type === 'list'" class="space-y-2">
       <div v-for="(r, i) in records" :key="i" class="rounded-md border border-line bg-surface-2 p-2 space-y-1.5">
         <div class="flex items-center justify-between">
-          <span class="text-[11px] font-medium text-subtle">#{{ i + 1 }} {{ String(r[field.itemFields?.[0]?.key ?? ''] ?? '') }}</span>
+          <span class="text-[11px] font-medium text-subtle">#{{ i + 1 }} {{ field.itemFields?.[0]?.type === 'workflow' ? workflowName(r[field.itemFields[0].key]) ?? '' : field.itemFields?.[0]?.type === 'select' ? field.itemFields[0].options?.find((o) => o.value === r[field.itemFields![0]!.key])?.label ?? '' : String(r[field.itemFields?.[0]?.key ?? ''] ?? '') }}</span>
           <button v-if="!readonly" class="btn-ghost btn-icon size-6" aria-label="Remove" @click="removeAt(i)"><X class="size-3.5" /></button>
         </div>
         <div v-for="sub in field.itemFields" :key="sub.key">
           <label class="text-[11px] text-muted">{{ sub.label }}<span v-if="sub.required" class="text-bad"> *</span></label>
           <textarea v-if="sub.type === 'text'" :value="String(r[sub.key] ?? '')" class="textarea text-[12px]" rows="2" :placeholder="sub.placeholder" :readonly="readonly" @input="setRecord(i, sub.key, inputValue($event))" />
           <input v-else-if="sub.type === 'number'" :value="r[sub.key] as number" type="number" class="input" :readonly="readonly" @input="setRecord(i, sub.key, Number(inputValue($event)))" />
+          <select v-else-if="sub.type === 'select'" :value="String(r[sub.key] ?? sub.default ?? '')" class="input text-[12px]" :disabled="readonly" @change="setRecord(i, sub.key, inputValue($event))">
+            <option v-for="o in sub.options" :key="o.value" :value="o.value">{{ o.label }}</option>
+          </select>
+          <select v-else-if="sub.type === 'workflow'" :value="String(r[sub.key] ?? '')" class="input text-[12px]" :disabled="readonly" @change="setRecord(i, sub.key, inputValue($event))">
+            <option value="">Choose a workflow…</option>
+            <option v-for="w in workflows ?? []" :key="w.workflowId" :value="w.workflowId">{{ w.name }}</option>
+            <option v-if="r[sub.key] && workflows && !workflowName(r[sub.key])" :value="String(r[sub.key])">A workflow you cannot see</option>
+          </select>
           <input v-else :value="String(r[sub.key] ?? '')" class="input text-[12px]" :placeholder="sub.placeholder" :readonly="readonly" @input="setRecord(i, sub.key, inputValue($event))" />
         </div>
       </div>

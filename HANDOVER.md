@@ -4,7 +4,7 @@
 > a teammate or another AI assistant session. It explains what exists, how to run it,
 > what is verified, what is not, and what to do next.
 >
-> Last updated: 14 Nov 2026 · Status: **Phase 1–4 built.** Phase 4 = sharing, activity log, version compare,
+> Last updated: 27 Nov 2026 · Status: **Phase 1–4 built.** Phase 4 = sharing, activity log, version compare,
 > runs-per-day chart, failure alert emails, backup/restore, deployment checklist. What's left is mostly
 > **trying it against the real services and going live** — see §11.
 
@@ -85,8 +85,8 @@ workflow JSON format, the node contract and the security design.
 | Category | Nodes |
 |---|---|
 | Triggers | Manual, Webhook (URL token + optional HMAC), Schedule (once on a date, every day / week / month with time pickers, every N minutes, or cron for IT; time zone), HTTP Event (named events from PMS/TMS with event-source keys) |
-| Logic | IF, Switch (dynamic outputs), Filter, Merge (append / by position / wait both / **match by fields**), Loop (list → items, or N times), Wait (≤ `WAIT_MAX_MS`), **Combine into One**, **Limit**. IF/Filter have **date checks** (today, tomorrow, N days ago…) and expressions have `{{ $today }}` |
-| Data | HTTP Request (optional **“Sign in with” API key / token** connection, only sent to its listed websites; **Body “Fields”** builds safe JSON), Code Execution (sandboxed; IT Admin only unless Settings → Code steps opens it to everyone who builds workflows), Firebase Read / Create / Update / Delete (other projects, allow-listed collections, optional read-only) |
+| Logic | IF, Switch (dynamic outputs), Filter, Merge (append / by position / wait both / **match by fields**), Loop (list → items, or N times), Wait (≤ `WAIT_MAX_MS`), **Combine into One**, **Limit**, **Sort**, **Remove Duplicates** (Kept / Duplicates outputs). IF/Filter have **date checks** (today, tomorrow, N days ago…) and expressions have `{{ $today }}` |
+| Data | **Edit Fields** (set / rename / remove, dotted names), **Date & Time** (add or take away, format, time between, now; Malaysia time), HTTP Request (optional **“Sign in with” API key / token** connection, only sent to its listed websites; **Body “Fields”** builds safe JSON), Code Execution (sandboxed; IT Admin only unless Settings → Code steps opens it to everyone who builds workflows), Firebase Read / Create / Update / Delete (other projects, allow-listed collections, optional read-only) |
 | Communication | Gmail Send / Read, Google Sheets Read Rows / Add Row / Update Row (one Google OAuth connection) |
 | AI | AI Write / Answer, **AI Chatbot** (instructions + conversation memory per contact + Google Sheets look-ups; replaces the n8n AI Agent), AI Sort into Categories, AI Pull Out Details, **AI Agent** (runs the Assistant on a schedule) |
 | Team steps | **Save for team** on any one-output step → it appears under **My team's steps** in the step list with only the chosen boxes (type `util.customStep`, stored in `customSteps`; changes to the saved step reach every workflow; a team = department, Admins can share with everyone) |
@@ -96,12 +96,33 @@ workflow JSON format, the node contract and the security design.
 
 Nothing is greyed out any more. Trello is **not used** by Widebed (dropped 14 Nov 2026).
 
+**Improvements 1 (27 Nov 2026):**
+- **If this step fails** (`node.onError`: `stop` | `continue` | `errorOutput`, in `packages/shared/src/workflow.ts`). `errorOutput` adds the output handle `error` (“If it fails”, red on the canvas; `nodeOutputs()` in `shared/nodes.ts`). Steps marked `itemByItem` (Gmail send, HTTP, Firebase, Sheets add row, AI steps, Edit Fields, Date & Time; list in `packages/nodes/src/registry.ts`) then run **one item at a time** in the engine (`executor.ts`), so each item runs once and only the bad ones fail. Failed items get `error: { message, code }`. The step stays “success” with a warning message (“1 of 3 items failed…”).
+- **Sticky notes**: kept in `definition.settings.stickyNotes` (so they go into versions, export and backup). Canvas node type `sticky` (`components/editor/StickyNoteNode.vue`); `wbNodes` in the editor = real steps only.
+- **Safe test** (editor switch next to Test run, on by default, remembered per browser): `runSchema.safeTest` → `execution.safeTest = { emailTo }` (the tester's email). `servicesFor()` then wraps HTTP (only GET/HEAD/OPTIONS and Gmail send go out) and Firebase (reads only), forces the AI Agent to `allowActions: false`, and the Gmail step sends to `emailTo` with `[TEST to <real address>]` in the subject. Published runs never use it.
+- **n8n import**: Edit Fields (Set v1–v3), Sort (simple), Remove Duplicates (within one run), Date & Time v2, `onError` / `continueOnFail`, and sticky notes.
+
+**Improvements 2 (27 Nov 2026):**
+- **GoHighLevel** (`comm.ghlMessage`, `packages/nodes/src/nodes/messaging.ts`): API key connection for `services.leadconnectorhq.com`. By phone: `POST /contacts/upsert` (Version 2021-07-28, needs locationId) → `POST /conversations/messages` (Version 2021-04-15, `{ type: WhatsApp|SMS|Live_Chat, contactId, message }`). Phones are normalised to +60…. Not yet tried against the real GoHighLevel account.
+- **Telegram** (`comm.telegram`): API key connection for `api.telegram.org`, value = bot token; `POST /bot<token>/sendMessage`.
+- Both skip sending in Safe test and output a `safeTest` note.
+- **Run Another Workflow** (`util.runWorkflow`) runs the child's **published** version inline in the same process (`ExecutionService.runChildWorkflow`, own execution with `triggerType: 'workflow'`, `parentExecutionId`, `depth` ≤ 3). Child must start with `trigger.workflowCall`, be in the same department or company-wide, and not be the caller. Result = the main output of the child's last steps (`lastOutputs`). Safe test and cancel carry over. Saving checks the person may run the picked workflow.
+- **When a Workflow Fails** (`trigger.workflowError`): on publish, `eventTriggers` gets the marker `__workflow_failed` (`WORKFLOW_FAILED_EVENT`), so `listActiveByEvent` finds handlers. `finalize(failed)` → `startErrorWorkflows()`: published runs only (no test runs, no child runs, not error workflows themselves), scope team (same department; a handler without department watches all) or chosen workflows; idempotency key `failed:<executionId>`.
+- **Read a File** (`data.readFile`): Gmail attachment (`downloadGmailAttachments` in gmail.ts), link (base64 download, 10 MB) or webhook file id → `services.readFile` = `readFileContent()` in `text-extract.ts` (text via `extractText`; rows via new `csvRows` / `xlsxRows` / `rowsToObjects`).
+- **Group and Sum** (`logic.groupSum`), **Split Out** (`logic.splitOut`, n8n Split Out now converts to it instead of Loop). Field type `workflow` (picker) and `select` inside `list` fields in `FieldInput.vue`.
+
+**Improvements 3 (27 Nov 2026):**
+- **Search inside runs**: after every run, `keepForLater()` (execution-service.ts) stores `searchTokens` (from `packages/shared/src/search.ts`: phones in 0… and 60… forms, emails, codes with and without dashes, words; secret-looking fields redacted first; max 600). `GET /api/executions?search=` → `searchQuery()` picks the most specific token → `repos.executions.search()` (`array-contains`, no orderBy → no composite index) → the other tokens and filters are checked in the API, newest first, max 100. Runs from before this update have no tokens.
+- **Re-run from the failed step**: failed / stopped published runs keep `resumeJson` = outputs of the steps that finished (≤ 600 KB and the 1 MB document limit). `POST /api/executions/:id/resume` → new run (`retryOf` + `resumedFrom`, same version, `reuseJson`) → engine option `reuse`: those steps are not run, their outputs are taken over (step output shows `reusedFromEarlierRun`). The failed step runs again for all its items.
+- `searchTokens`, `resumeJson`, `reuseJson`, `depth` are never returned by the API; `resumable` tells the UI.
+- Editor: lines show “N items” after a test run. Executions list shows cards on phones.
+
 ## 7. Running it on Crane's PC (Windows)
 
 ```powershell
 cd C:\dev\Widebed\widebedAutomation
 npm install
-npm test                 # expect 71 passed, 4 skipped (the 4 need Redis)
+npm test                 # expect all passed; the Redis tests are skipped unless REDIS_URL is set
 npm run dev:api          # Terminal 1
 npm run dev:web          # Terminal 2 → open the URL Vite prints
 ```
@@ -219,6 +240,9 @@ the canvas) that opens a pop-up. New pages must use `<PageHeader>` so they get i
 | AI Staff P8 | AI Performance page (tasks, success, time, tokens, cost from Admin prices), usage counting, security review, full test checklist | ✅ Built & tested (update-17) |
 | UI | Menu grouped into AI Team / Automation / Connections / Admin (foldable, remembered per browser) | ✅ update-18 |
 | Workflows | Tenant Reminder rebuilt on the PMS Firebase (docs/workflows); Firebase Read “Add to each incoming item as” lookups; Gmail sender name + pass-through | ✅ update-23 |
+| Improvements 1 | Edit Fields, Sort, Remove Duplicates, Date & Time steps; “If this step fails” (stop / carry on / “If it fails” output, item by item); sticky notes; Safe test mode; n8n import of all of these | ✅ 27 Nov 2026 — `apps/api/test/batch1.test.ts` |
+| Improvements 3 | Search inside runs (phone / email / code / name tokens), Re-run from the failed step (finished steps reused), item counts on canvas lines after a test, phone layout for Executions | ✅ 27 Nov 2026 — `apps/api/test/batch3.test.ts` |
+| Improvements 2 | WhatsApp / SMS / live chat via GoHighLevel, Telegram, Run Another Workflow + “When Called by Another Workflow”, “When a Workflow Fails”, Group and Sum, Split Out, Read a File (Gmail attachment / link / webhook file → text or CSV/Excel rows); Gmail Read lists attachments | ✅ 27 Nov 2026 — `apps/api/test/batch2.test.ts` |
 | — | **Try with the real services** (list in §8 “NOT yet verified”) | ⏳ Crane |
 | — | **Go live** on a server — follow `docs/DEPLOYMENT.md` | ⏳ Not started |
 

@@ -15,6 +15,10 @@ import { aiChatbot, aiChatForget } from './nodes/chatbot.js';
 import { aiPicture } from './nodes/pictures.js';
 import { unsupportedNode } from './nodes/unsupported.js';
 import { customStepNode } from './nodes/custom-step.js';
+import { dateTimeNode, editFieldsNode, groupSumNode, removeDuplicatesNode, sortNode, splitOutNode } from './nodes/transform.js';
+import { ghlMessage, telegramSend } from './nodes/messaging.js';
+import { runWorkflowNode, workflowCallTrigger, workflowErrorTrigger } from './nodes/flow.js';
+import { readFileNode } from './nodes/file.js';
 
 /**
  * The node registry. To add a node type:
@@ -59,23 +63,35 @@ export class NodeRegistry {
   }
 }
 
+/**
+ * Steps that handle each item on its own (one email / request / write per item). With
+ * “If this step fails” set to carry on, the engine runs them one item at a time.
+ */
+const ITEM_BY_ITEM = new Set([
+  'comm.gmailSend', 'data.httpRequest', 'data.firebaseRead', 'data.firebaseCreate', 'data.firebaseUpdate', 'data.firebaseDelete',
+  'comm.sheetsCreateRow', 'comm.ghlMessage', 'comm.telegram', 'ai.chat', 'ai.classify', 'ai.extract', 'ai.chatbot', 'ai.image',
+]);
+
 export function createDefaultRegistry(): NodeRegistry {
   const all = [
     // triggers
-    manualTrigger, webhookTrigger, scheduleTrigger, eventTrigger,
+    manualTrigger, webhookTrigger, scheduleTrigger, eventTrigger, workflowCallTrigger, workflowErrorTrigger,
     // logic
-    ifCondition, switchNode, filterNode, mergeNode, loopNode, waitNode, combineNode, limitNode,
+    ifCondition, switchNode, filterNode, mergeNode, loopNode, waitNode, combineNode, limitNode, sortNode, removeDuplicatesNode, groupSumNode, splitOutNode, runWorkflowNode,
     // data
-    httpRequest, respondWebhook, codeNode, firebaseRead, firebaseCreate, firebaseUpdate, firebaseDelete,
+    editFieldsNode, dateTimeNode, readFileNode, httpRequest, respondWebhook, codeNode, firebaseRead, firebaseCreate, firebaseUpdate, firebaseDelete,
     // communication
-    gmailSend, gmailRead,
+    gmailSend, gmailRead, ghlMessage, telegramSend,
     sheetsRead, sheetsCreateRow, sheetsUpdateRow,
     aiChat, aiChatbot, aiChatForget, aiPicture, aiClassify, aiExtract, aiAgent,
     // imports
     unsupportedNode,
   ];
   const registry = new NodeRegistry();
-  for (const n of all) registry.register(n as NodeImplementation);
+  for (const n of all) {
+    if (ITEM_BY_ITEM.has(n.descriptor.type)) n.descriptor.itemByItem = true;
+    registry.register(n as NodeImplementation);
+  }
   registry.register(customStepNode(registry) as unknown as NodeImplementation);
   return registry;
 }

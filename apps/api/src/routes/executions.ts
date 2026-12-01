@@ -1,6 +1,6 @@
 import { Router, type Request } from 'express';
 import type { AppUser, Execution, ExecutionEvent } from '@widebed/shared';
-import { TERMINAL_STATUSES, canRunWorkflow, hasPermission } from '@widebed/shared';
+import { TERMINAL_STATUSES, canRunWorkflow, hasPermission, searchQuery } from '@widebed/shared';
 import type { AppContext } from '../context.js';
 import { ah } from '../middleware/errors.js';
 import { forbidden, notFound } from '../lib/http-error.js';
@@ -20,7 +20,17 @@ export function scopeFilter(user: AppUser, f: ExecutionFilter): ExecutionFilter 
   return { ...f, initiatedBy: user.uid };
 }
 
-const publicExec = ({ triggerItems, triggerNodeId, definitionJson, untilNodeId, webhookResponseJson, ...rest }: StoredExecution) => rest;
+function matchesFilter(e: Execution, f: ExecutionFilter) {
+  return (!f.workflowId || e.workflowId === f.workflowId)
+    && (!f.status || e.status === f.status)
+    && (!f.triggerType || e.triggerType === f.triggerType)
+    && (!f.department || e.department === f.department)
+    && (!f.initiatedBy || e.initiatedBy === f.initiatedBy)
+    && (!f.from || e.createdAt >= f.from)
+    && (!f.to || e.createdAt <= f.to);
+}
+
+const publicExec = ({ triggerItems, triggerNodeId, definitionJson, untilNodeId, webhookResponseJson, searchTokens, resumeJson, reuseJson, depth, ...rest }: StoredExecution) => ({ ...rest, resumable: !!resumeJson });
 
 export function executionsRouter(ctx: AppContext) {
   const r = Router();
@@ -34,7 +44,19 @@ export function executionsRouter(ctx: AppContext) {
 
   r.get('/', ah(async (req, res) => {
     const q = executionQuerySchema.parse(req.query);
-    const { cursor, limit, ...filter } = q;
+    const { cursor, limit, search, ...filter } = q;
+    if (search?.trim()) {
+      // Search inside runs: find runs by a token of their data, then apply the other filters here.
+      const sq = searchQuery(search);
+      if (!sq) return res.json({ items: [], nextCursor: null, search: { lookup: null } });
+      const f = scopeFilter(req.user!, filter);
+      const found = (await repos.executions.search(sq.lookup, 500))
+        .filter((e) => sq.all.every((t) => (e.searchTokens ?? []).includes(t)))
+        .filter((e) => matchesFilter(e, f))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 100);
+      return res.json({ items: found.map(publicExec), nextCursor: null, search: { lookup: sq.lookup } });
+    }
     const page = await repos.executions.list(scopeFilter(req.user!, filter), limit, cursor);
     res.json(page);
   }));
@@ -97,6 +119,16 @@ export function executionsRouter(ctx: AppContext) {
     if (!wf || !canRunWorkflow(req.user!, wf)) throw forbidden();
     const result = await ctx.executions.retry(e.executionId, req.user!.uid);
     await ctx.audit({ actorId: req.user!.uid, action: 'execution.retry', resourceType: 'execution', resourceId: e.executionId, metadata: { newExecutionId: result.executionId } });
+    res.status(202).json(result);
+  }));
+
+  // Start again from the failed step: steps that finished are not repeated.
+  r.post('/:id/resume', ah(async (req, res) => {
+    const e = await load(req);
+    const wf = await repos.workflows.get(e.workflowId);
+    if (!wf || !canRunWorkflow(req.user!, wf)) throw forbidden();
+    const result = await ctx.executions.resume(e.executionId, req.user!.uid);
+    await ctx.audit({ actorId: req.user!.uid, action: 'execution.resume', resourceType: 'execution', resourceId: e.executionId, metadata: { newExecutionId: result.executionId } });
     res.status(202).json(result);
   }));
 

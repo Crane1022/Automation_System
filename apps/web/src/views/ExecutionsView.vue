@@ -3,7 +3,7 @@ import Skeleton from '@/components/ui/Skeleton.vue';
 import PageHeader from '@/components/ui/PageHeader.vue';
 import { onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { Activity, RefreshCw } from '@lucide/vue';
+import { Activity, RefreshCw, Search, X } from '@lucide/vue';
 import type { Execution } from '@widebed/shared';
 import { EXECUTION_STATUSES } from '@widebed/shared';
 import { api } from '@/lib/api';
@@ -20,6 +20,15 @@ const items = ref<Execution[]>([]);
 const cursor = ref<string | null>(null);
 const loading = ref(false);
 const workflows = ref<{ workflowId: string; name: string }[]>([]);
+
+/** Search inside runs (phone, email, booking code, name). */
+const search = ref((route.query.search as string) ?? '');
+const searched = ref('');
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
+watch(search, () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => load(), 400);
+});
 
 const f = ref({
   workflowId: (route.query.workflowId as string) ?? '',
@@ -39,6 +48,7 @@ function query(extra: Record<string, unknown> = {}) {
     from: f.value.from ? new Date(f.value.from).toISOString() : undefined,
     to: f.value.to ? new Date(f.value.to + 'T23:59:59').toISOString() : undefined,
     limit: 25,
+    search: search.value.trim() || undefined,
     ...extra,
   };
 }
@@ -49,6 +59,7 @@ async function load(more = false) {
     const res = await api<{ items: Execution[]; nextCursor: string | null }>('/executions', { query: query(more && cursor.value ? { cursor: cursor.value } : {}) });
     items.value = more ? [...items.value, ...res.items] : res.items;
     cursor.value = res.nextCursor;
+    searched.value = search.value.trim();
   } catch (err) {
     toastError(err);
   } finally {
@@ -68,10 +79,20 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="p-6 lg:p-8 max-w-[1280px] mx-auto">
+  <div class="p-4 sm:p-6 lg:p-8 max-w-[1280px] mx-auto">
     <PageHeader title="Executions" subtitle="Every workflow run, newest first. Retained for a limited period.">
       <button class="btn-secondary" data-no-loading @click="load()"><RefreshCw class="size-4" :class="{ 'animate-spin': loading }" />Refresh</button>
     </PageHeader>
+
+    <label class="card px-3 h-12 mb-2 flex items-center gap-2 focus-within:ring-2 focus-within:ring-brand/40">
+      <Search class="size-4 text-subtle shrink-0" />
+      <span class="sr-only">Search inside runs</span>
+      <input v-model="search" class="flex-1 min-w-0 bg-transparent outline-none text-[14px]" placeholder="Search inside runs: phone, email, booking or unit code, guest name…" />
+      <button v-if="search" type="button" class="btn-ghost btn-icon size-8" aria-label="Clear search" @click="search = ''"><X class="size-4" /></button>
+    </label>
+    <p v-if="searched" class="text-[12px] text-muted mb-3 px-1">
+      {{ items.length }}{{ items.length === 100 ? '+' : '' }} run{{ items.length === 1 ? '' : 's' }} with “{{ searched }}” in their data (newest first). Whole values are matched: a full phone number, email or code.
+    </p>
 
     <div class="card p-3 mb-4 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2">
       <select v-model="f.workflowId" class="input"><option value="">All workflows</option><option v-for="w in workflows" :key="w.workflowId" :value="w.workflowId">{{ w.name }}</option></select>
@@ -85,7 +106,19 @@ onMounted(async () => {
     <div class="card overflow-x-auto">
       <Skeleton v-if="loading && !items.length" kind="table" :rows="8" />
       <EmptyState v-else-if="!loading && !items.length" :icon="Activity" title="No executions match" text="Try different filters, or run a workflow." />
-      <table v-else class="w-full min-w-[820px]">
+      <ul v-else-if="items.length" class="md:hidden divide-y divide-line">
+        <li v-for="(e, idx) in items" :key="'m-' + e.executionId" :style="{ '--i': idx }" class="animate-in">
+          <RouterLink :to="`/executions/${e.executionId}`" class="flex items-start gap-3 px-3 py-3 active:bg-surface-2">
+            <div class="min-w-0 flex-1">
+              <div class="text-[14px] font-medium truncate">{{ e.workflowName }}</div>
+              <div class="text-[12px] text-muted mt-0.5">{{ formatDate(e.startedAt ?? e.createdAt) }} · {{ triggerLabels[e.triggerType] }}<template v-if="e.duration"> · {{ formatDuration(e.duration) }}</template></div>
+              <div v-if="e.errorSummary" class="text-[12px] text-bad mt-1 line-clamp-2">{{ e.errorSummary }}</div>
+            </div>
+            <StatusBadge :status="e.status" />
+          </RouterLink>
+        </li>
+      </ul>
+      <table v-if="items.length" class="hidden md:table w-full min-w-[820px]">
         <thead>
           <tr>
             <th class="table-head">Execution ID</th>
@@ -102,7 +135,7 @@ onMounted(async () => {
             <td class="table-cell font-mono text-[12px] text-muted">{{ e.executionId }}</td>
             <td class="table-cell font-medium">
               {{ e.workflowName }}
-              <span v-if="e.isTestRun" class="chip ml-1">test</span>
+              <span v-if="e.isTestRun" class="chip ml-1" :class="e.safeTest ? 'bg-warn-soft text-warn border-transparent' : ''">{{ e.safeTest ? 'safe test' : 'test' }}</span>
               <span v-else-if="e.workflowVersion" class="chip ml-1">v{{ e.workflowVersion }}</span>
             </td>
             <td class="table-cell text-muted">{{ triggerLabels[e.triggerType] }}</td>

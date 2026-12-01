@@ -20,6 +20,7 @@ function nodeChanges(a: WorkflowNode, b: WorkflowNode) {
   if ((a.credentialId ?? null) !== (b.credentialId ?? null)) out.push({ field: 'Connection', before: a.credentialId ?? null, after: b.credentialId ?? null });
   if (!!a.disabled !== !!b.disabled) out.push({ field: 'Switched off', before: !!a.disabled, after: !!b.disabled });
   if (json(a.retry) !== json(b.retry)) out.push({ field: 'Retry', before: a.retry ?? null, after: b.retry ?? null });
+  if ((a.onError ?? 'stop') !== (b.onError ?? 'stop')) out.push({ field: 'If this step fails', before: a.onError ?? 'stop', after: b.onError ?? 'stop' });
   if ((a.notes ?? '') !== (b.notes ?? '')) out.push({ field: 'Notes', before: a.notes ?? '', after: b.notes ?? '' });
   const keys = [...new Set([...Object.keys(a.config ?? {}), ...Object.keys(b.config ?? {})])].sort();
   for (const k of keys) {

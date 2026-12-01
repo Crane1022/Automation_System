@@ -2,7 +2,7 @@
 import PageHeader from '@/components/ui/PageHeader.vue';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { ArrowLeft, Pencil, RotateCw, Square } from '@lucide/vue';
+import { ArrowLeft, Pencil, RotateCw, SkipForward, Square } from '@lucide/vue';
 import type { Execution, ExecutionStep } from '@widebed/shared';
 import { TERMINAL_STATUSES } from '@widebed/shared';
 import { api, streamEvents } from '@/lib/api';
@@ -61,6 +61,17 @@ async function retry() {
     toastError(err);
   }
 }
+async function resume() {
+  if (!confirm('Start again from the failed step?\n\nSteps that finished keep their results and do not run again (no second email for them). The failed step runs again for all its items.')) return;
+  try {
+    const res = await api<{ executionId: string }>(`/executions/${exec.value!.executionId}/resume`, { method: 'POST' });
+    toast('Started again from the failed step', 'success');
+    router.push(`/executions/${res.executionId}`);
+  } catch (err) {
+    toastError(err);
+  }
+}
+const reused = (s: ExecutionStep) => !!(s.outputData && typeof s.outputData === 'object' && (s.outputData as Record<string, unknown>).reusedFromEarlierRun);
 async function cancel() {
   try {
     await api(`/executions/${exec.value!.executionId}/cancel`, { method: 'POST' });
@@ -82,7 +93,7 @@ onBeforeUnmount(() => stop?.());
 </script>
 
 <template>
-  <div class="p-6 lg:p-8 max-w-[1280px] mx-auto">
+  <div class="p-4 sm:p-6 lg:p-8 max-w-[1280px] mx-auto">
     <button class="btn-ghost -ml-2 mb-3" @click="router.push('/executions')"><ArrowLeft class="size-4" />Executions</button>
     <p v-if="error" class="card p-4 text-bad text-[13px]">{{ error }}</p>
 
@@ -98,19 +109,24 @@ onBeforeUnmount(() => stop?.());
         <div class="flex flex-wrap gap-2">
           <RouterLink :to="`/workflows/${exec.workflowId}/edit`" class="btn-secondary"><Pencil class="size-4" />Open workflow</RouterLink>
           <button v-if="live" class="btn-secondary" @click="cancel"><Square class="size-4" />Cancel</button>
-          <button v-if="['failed', 'cancelled'].includes(exec.status) && !exec.isTestRun" class="btn-primary" @click="retry"><RotateCw class="size-4" />Retry</button>
+          <button v-if="['failed', 'cancelled'].includes(exec.status) && !exec.isTestRun && exec.resumable" class="btn-primary" title="Steps that finished are not repeated" @click="resume"><SkipForward class="size-4" />Re-run from the failed step</button>
+          <button v-if="['failed', 'cancelled'].includes(exec.status) && !exec.isTestRun" :class="exec.resumable ? 'btn-secondary' : 'btn-primary'" title="Runs every step again, from the start" @click="retry"><RotateCw class="size-4" />Retry from the start</button>
         </div>
       </PageHeader>
 
-      <div class="card grid grid-cols-2 md:grid-cols-5 divide-x divide-line mb-4">
+      <div class="card grid grid-cols-2 md:grid-cols-5 md:divide-x divide-line mb-4 [&>div]:border-line max-md:[&>div:nth-child(odd)]:border-r max-md:[&>div:nth-child(n+3)]:border-t">
         <div class="p-3"><div class="label">Trigger</div><div class="text-[13px]">{{ triggerLabels[exec.triggerType] }}</div></div>
-        <div class="p-3"><div class="label">Version</div><div class="text-[13px]">{{ exec.isTestRun ? 'Draft (test run)' : `v${exec.workflowVersion}` }}</div></div>
+        <div class="p-3"><div class="label">Version</div><div class="text-[13px]">{{ exec.isTestRun ? (exec.safeTest ? 'Draft (safe test)' : 'Draft (test run)') : `v${exec.workflowVersion}` }}</div>
+          <div v-if="exec.safeTest" class="text-[11px] text-warn mt-0.5">Emails went to {{ exec.safeTest.emailTo }}; writes were skipped</div></div>
         <div class="p-3"><div class="label">Started</div><div class="text-[13px]">{{ formatDate(exec.startedAt ?? exec.createdAt) }}</div></div>
         <div class="p-3"><div class="label">Duration</div><div class="text-[13px] tabular-nums">{{ formatDuration(exec.duration) }}</div></div>
         <div class="p-3"><div class="label">Initiated by</div><div class="text-[13px] truncate">{{ exec.initiatedBy === auth.profile?.uid ? 'You' : exec.initiatedBy ?? (exec.triggerType === 'schedule' ? 'Schedule' : 'External (webhook)') }}</div></div>
       </div>
       <div v-if="exec.errorSummary" class="rounded-md bg-bad-soft text-bad text-[13px] p-3 mb-4">{{ exec.errorSummary }}</div>
-      <div v-if="exec.retryOf" class="text-[12px] text-muted mb-4">Retry of <RouterLink :to="`/executions/${exec.retryOf}`" class="text-brand underline">{{ exec.retryOf }}</RouterLink></div>
+      <div v-if="exec.retryOf" class="text-[12px] text-muted mb-4">
+        {{ exec.resumedFrom ? 'Started again from the failed step of' : 'Retry of' }} <RouterLink :to="`/executions/${exec.retryOf}`" class="text-brand underline">{{ exec.retryOf }}</RouterLink>
+        <template v-if="exec.resumedFrom"> — steps marked “earlier run” were not repeated.</template>
+      </div>
 
       <div class="grid lg:grid-cols-[320px_minmax(0,1fr)] gap-4">
         <div class="card self-start">
@@ -126,7 +142,7 @@ onBeforeUnmount(() => stop?.());
               <span class="text-[11px] text-subtle w-4 tabular-nums">{{ i + 1 }}</span>
               <div class="min-w-0 flex-1">
                 <div class="text-[13px] font-medium truncate">{{ s.nodeName }}</div>
-                <div class="text-[11px] text-subtle">{{ formatDuration(s.duration) }}<template v-if="s.attempt > 1"> · {{ s.attempt }} attempts</template></div>
+                <div class="text-[11px] text-subtle"><template v-if="reused(s)">From the earlier run</template><template v-else>{{ formatDuration(s.duration) }}</template><template v-if="s.attempt > 1"> · {{ s.attempt }} attempts</template></div>
               </div>
               <StatusBadge :status="s.status" />
             </li>

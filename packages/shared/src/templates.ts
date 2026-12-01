@@ -59,6 +59,81 @@ const AI_NEED = 'Connect an AI service (OpenAI, Claude or Gemini) on the Credent
 const T = '2026-11-14T00:00:00.000Z';
 const builtIn = (t: Omit<WorkflowTemplate, 'builtIn' | 'createdBy' | 'createdByName' | 'createdAt'>): WorkflowTemplate => ({ ...t, builtIn: true, createdBy: null, createdByName: 'Widebed', createdAt: T });
 
+/* ------------------------------------------- website chat: owner leads (1 Dec 2026) */
+
+// An owner who wants Widebed to manage their unit taps “Yes, please contact me”; the bot then ends its reply with
+// [[lead: Property: …; State: …; Unit type: …; Rental: …; Best time: …; Note: …]]. The workflow saves it in
+// PMS websiteOwnerLeads (PMS Owner Leads shows it as New, source Website chat) and strips the tag from the reply.
+// Formulas have no regex, so the tag is read with split(). Exported for the tests and the workflow export script.
+export const LEAD_TAG = '[[lead';
+const chatBody = "$('Chat message').item.json.body";
+const leadField = (label: string) => `($json.lead.split('${label}:')[1] || '').split(';')[0].trim().slice(0, 300)`;
+export const OWNER_LEAD_INSTRUCTIONS = [
+  '[OWNERS WHO WANT US TO MANAGE THEIR UNIT]',
+  'If the person owns a unit (or speaks for the owner) and wants Widebed to manage it, rent it out or work with us, they are a possible owner. Search “Property Units” for the property they name. If we do not manage it, say so kindly; never promise prices or rental income.',
+  'Ask once whether they would like our team to contact them, and end that reply with this form, leaving out any box the person already answered:',
+  '[[ask: Contact me? (choice: Yes, please contact me/No, thanks); Property name; State (e.g. Selangor); Unit type (choice: Studio/1 bedroom/2 bedroom/3 bedroom/4+ bedroom); Rental you prefer (choice: Short-term/Mid-term/Long-term, optional); Best time to call (optional)]]',
+  'If they choose Yes: thank them by name and say our team will contact them at their phone number (Guest phone above) as soon as possible. Then end the reply with this one line, filled in from the conversation (leave a value empty when you do not know it):',
+  '[[lead: Property: <property name>; State: <state>; Unit type: <unit type>; Rental: <rental>; Best time: <best time to call>; Note: <one short sentence on what they want>]]',
+  'Write the lead line only after they chose Yes, and only once per conversation. It is removed before the person sees your reply, so never mention it. If they choose No, say that is fine and keep helping.',
+  'A guest who only wants to stay somewhere is not an owner: never offer them this form.',
+  '',
+  '[CONTACT NUMBERS]',
+  'Give a phone or WhatsApp number only when you found it in “Customer Service Team” for that property, copied exactly. If there is no number for it there, say you do not have a contact number for that property and give none. Never make up or guess a phone number, email address or name.',
+  '',
+  '[WHAT YOU CAN DO]',
+  'You can only reply in this chat and search the lists. You cannot send messages, call, email or alert anyone. Never say that you have contacted, alerted, informed or dispatched anyone. In an emergency (fire, flood, injury, break-in) first tell them to call **999**.',
+].join('\n');
+export const OWNER_LEAD_LOOKUPS = [
+  { name: 'Property Units', spreadsheet: '', sheet: 'Property Units', description: 'Every property and unit Widebed manages. Search it to check whether we manage a property the person names.' },
+  { name: 'Customer Service Team', spreadsheet: '', sheet: 'Customer Service Team', description: 'The contact person and phone number for each property. The only place phone numbers may come from.' },
+];
+/** The answer without the lead line (and a fallback if the bot wrote nothing else). */
+export const REPLY_WITHOUT_LEAD = `{{ $('Answer the question').item.json.output.split('${LEAD_TAG}')[0].trim() || 'Thank you! Our team will contact you as soon as possible.' }}`;
+/** New steps between “Answer the question” and “Send the answer”. */
+export function ownerLeadNodes(): WorkflowNode[] {
+  return [
+    { ...n('g16', 'logic.if', 'Wants a call back?', { conditions: [{ left: '{{ $json.output }}', operator: 'contains', right: LEAD_TAG }], combine: 'and' }), position: { x: 2240, y: 280 } },
+    { ...n('g17', 'data.editFields', 'Read the lead', { fields: [{ key: 'lead', value: `{{ ($json.output.split('${LEAD_TAG}')[1] || '').split(']]')[0] }}` }], keepOthers: true, rename: [], remove: '' }), position: { x: 2560, y: 120 } },
+    {
+      ...n('g18', 'data.firebaseUpdate', 'Save website lead', {
+        collection: 'websiteOwnerLeads',
+        // One lead per chat: a second “yes” in the same chat updates it instead of adding another.
+        docId: `{{ ${chatBody}.sessionId.split('/').join('_').slice(0, 120) }}`,
+        mode: 'merge',
+        data: [
+          '{{ ({',
+          `  ownerName: ${chatBody}.profile.name,`,
+          `  property: ${leadField('Property')},`,
+          `  state: ${leadField('State')},`,
+          `  unitType: ${leadField('Unit type')},`,
+          `  rentType: ${leadField('Rental')},`,
+          `  bestTime: ${leadField('Best time')},`,
+          `  note: ${leadField('Note')},`,
+          "  source: 'Website chat',",
+          "  status: 'new',",
+          `  sessionId: ${chatBody}.sessionId,`,
+          `  page: ${chatBody}.page || '',`,
+          '  createdAt: $now.toISO()',
+          '}) }}',
+        ].join('\n'),
+      }, true),
+      onError: 'continue',
+      position: { x: 2880, y: 120 },
+    },
+    {
+      ...n('g19', 'data.firebaseUpdate', 'Save lead contact', {
+        collection: "websiteOwnerLeads/{{$json.id}}/private",
+        docId: 'main',
+        mode: 'merge',
+        data: `{{ ({ phone: ${chatBody}.profile.phone, phoneKey: ${chatBody}.profile.phoneKey, email: ${chatBody}.profile.email }) }}`,
+      }, true),
+      onError: 'continue',
+      position: { x: 3200, y: 120 },
+    },
+  ];
+}
+
 /* ---------------------------------------------------------------- templates */
 
 export const BUILT_IN_TEMPLATES: WorkflowTemplate[] = [
@@ -304,15 +379,16 @@ export const BUILT_IN_TEMPLATES: WorkflowTemplate[] = [
     needs: [
       AI_NEED,
       GOOGLE,
-      'A Firebase connection to Widebed PMS (read-only is enough) whose allowed collections include tenants/*/private (the PMS keeps each guest’s name, phone and email there).',
-      'A Google Sheet with a “System Prompt” tab and one tab per kind of question (row 1 = column names).',
+      'A Firebase connection to Widebed PMS that may write (not read-only) whose allowed collections include tenants/*/private (the PMS keeps each guest’s name, phone and email there), offlineBookings, websiteOwnerLeads and websiteOwnerLeads/*/private (owner leads from the chat, shown in PMS Owner Leads).',
+      'A Google Sheet with a “System Prompt” tab and one tab per kind of question (row 1 = column names): Property Units (every property Widebed manages), Maintenance Data, Customer Service Team (contact person and phone number per property) and FAQ.',
       'The chat box HTML block (docs/chat-box.html) on your website, with askDetails: true.',
     ],
     setup: [
       'On “Chat message”, list your website under “Websites that may call it”.',
       'On “Find guest by phone” / “by email”: choose the PMS Firebase connection. They search tenants/*/private by phoneKey (60123456789, like the PMS) and email; the email search needs one Firestore index (private: kind + email, collection group).',
       'On “Sort the question”: choose the AI connection. Each category name must be exactly the name of a tab in your sheet.',
-      'On “System Prompt” and “Answer the question”: choose the Google account and paste the sheet link; on “Answer the question” also choose the AI connection.',
+      'On “System Prompt” and “Answer the question”: choose the Google account and paste the sheet link in every list; on “Answer the question” also choose the AI connection.',
+      'On “Save website lead” and “Save lead contact”: choose the PMS Firebase connection. An owner who wants Widebed to manage their unit and taps “Yes, please contact me” is saved there and shows as New in PMS Owner Leads (source Website chat).',
       'Publish, switch to Active, copy the webhook URL into the chat box HTML block.',
     ],
     definition: {
@@ -357,17 +433,20 @@ export const BUILT_IN_TEMPLATES: WorkflowTemplate[] = [
         { ...n('g9', 'comm.sheetsRead', 'System Prompt', { spreadsheet: '', sheet: 'System Prompt', headerRow: 1, filters: [], returnMode: 'first', valueMode: 'formatted' }, true), position: { x: 1600, y: 280 } },
         { ...n('g10', 'ai.chatbot', 'Answer the question', {
           message: "{{ $('Chat message').item.json.body.message }}",
-          instructions: "{{ $json['System Prompt:'] }}\n\n[SYSTEM DATA]\nGuest name: {{ $('Chat message').item.json.body.profile.name }}\nGuest phone: {{ $('Chat message').item.json.body.profile.phone }}\nGuest email: {{ $('Chat message').item.json.body.profile.email }}\nToday's Date: {{ $today }}\nType of question: {{ $('Sort the question').item.json.category }}\nSearch the list “Best list for this question” first.\n\n[GUEST'S BOOKINGS FROM WIDEBED PMS]\n{{ $('Their bookings').item.json.bookings.length ? $('Their bookings').item.json.bookings.map(b => b.bookingNo + ': ' + b.unitCode + ' at ' + b.propertyName + ', ' + b.arrival + ' to ' + b.departure + ' (' + b.status + ')').join('\\n') : 'No booking found for this phone number.' }}\nOnly talk about a booking after the guest gives its booking number and it is in this list.\n\n[CHAT BOX]\nWrite **double stars** around the most important facts (times, dates, prices, unit numbers, what the guest must do), at most 3 per reply.\nWhen you need details from the guest, ask in one short sentence and end your reply with a form, one box per detail, for example:\n[[ask: Booking number; Check-in date (date); Number of guests (number); Room type (choice: Studio/1 Bedroom/2 Bedroom); Phone (phone); Anything else (long, optional)]]\nBox types: date, time, number, email, phone, long, choice: A/B/C. Add optional for boxes the guest may leave empty. Ask only for what you need; never ask again for name, phone or email (you already have them).",
+          instructions: "{{ $json['System Prompt:'] }}\n\n[SYSTEM DATA]\nGuest name: {{ $('Chat message').item.json.body.profile.name }}\nGuest phone: {{ $('Chat message').item.json.body.profile.phone }}\nGuest email: {{ $('Chat message').item.json.body.profile.email }}\nToday's Date: {{ $today }}\nType of question: {{ $('Sort the question').item.json.category }}\nSearch the list “Best list for this question” first.\n\n[GUEST'S BOOKINGS FROM WIDEBED PMS]\n{{ $('Their bookings').item.json.bookings.length ? $('Their bookings').item.json.bookings.map(b => b.bookingNo + ': ' + b.unitCode + ' at ' + b.propertyName + ', ' + b.arrival + ' to ' + b.departure + ' (' + b.status + ')').join('\\n') : 'No booking found for this phone number.' }}\nOnly talk about a booking after the guest gives its booking number and it is in this list.\n\n[CHAT BOX]\nWrite **double stars** around the most important facts (times, dates, prices, unit numbers, what the guest must do), at most 3 per reply.\nWhen you need details from the guest, ask in one short sentence and end your reply with a form, one box per detail, for example:\n[[ask: Booking number; Check-in date (date); Number of guests (number); Room type (choice: Studio/1 Bedroom/2 Bedroom); Phone (phone); Anything else (long, optional)]]\nBox types: date, time, number, email, phone, long, choice: A/B/C. Add optional for boxes the guest may leave empty. Ask only for what you need; never ask again for name, phone or email (you already have them).\n\n" + OWNER_LEAD_INSTRUCTIONS,
           conversationId: "{{ $('Chat message').item.json.body.sessionId }}",
           memoryMessages: 40,
           googleConnection: '',
           lookups: [
             { name: 'Best list for this question', spreadsheet: '', sheet: "{{ $('Sort the question').item.json.category === 'Other' ? 'FAQ' : $('Sort the question').item.json.category }}", description: 'The tab that matches the type of question. Search it first.' },
+            ...OWNER_LEAD_LOOKUPS.map((l) => ({ ...l })),
           ],
           maxLookups: 4,
           saveAs: 'output',
         }, true), position: { x: 1920, y: 280 } },
-        { ...n('g11', 'comm.respondWebhook', 'Send the answer', { bodyType: 'fields', bodyFields: [{ key: 'reply', value: '{{ $json.output }}' }], text: '', statusCode: 200 }), position: { x: 2240, y: 280 } },
+        // An owner who said yes → save the lead in PMS (Owner Leads), then reply without the lead line.
+        ...ownerLeadNodes(),
+        { ...n('g11', 'comm.respondWebhook', 'Send the answer', { bodyType: 'fields', bodyFields: [{ key: 'reply', value: REPLY_WITHOUT_LEAD }], text: '', statusCode: 200 }), position: { x: 3520, y: 280 } },
         // End chat → forget the conversation.
         { ...n('g12', 'ai.chatForget', 'Forget the conversation', { conversationId: '{{ $json.body.sessionId }}' }), position: { x: 640, y: 520 } },
         { ...n('g13', 'comm.respondWebhook', 'Chat ended', { bodyType: 'fields', bodyFields: [{ key: 'reply', value: 'Chat ended. Thank you for chatting with Widebed!' }], text: '', statusCode: 200 }), position: { x: 960, y: 520 } },
@@ -378,7 +457,8 @@ export const BUILT_IN_TEMPLATES: WorkflowTemplate[] = [
         ['g2', 'c_message', 'g8'], ['g2', 'otherwise', 'g8'],
         ['g8', 'c_units', 'g14'], ['g8', 'c_maint', 'g14'], ['g8', 'c_team', 'g14'], ['g8', 'c_faq', 'g14'], ['g8', 'otherwise', 'g14'],
         ['g14', 'main', 'g15'], ['g15', 'main', 'g9'],
-        ['g9', 'main', 'g10'], ['g10', 'main', 'g11'],
+        ['g9', 'main', 'g10'], ['g10', 'main', 'g16'],
+        ['g16', 'true', 'g17'], ['g17', 'main', 'g18'], ['g18', 'main', 'g19'], ['g19', 'main', 'g11'], ['g16', 'false', 'g11'],
         ['g2', 'c_end', 'g12'], ['g12', 'main', 'g13'],
       ].map(([source, sourceHandle, target], i) => ({ id: `c${i + 1}`, source: source!, sourceHandle: sourceHandle!, target: target!, targetHandle: 'main' })),
     },

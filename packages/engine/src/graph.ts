@@ -1,5 +1,5 @@
 import type { ValidationIssue, WorkflowDefinition, WorkflowNode } from '@widebed/shared';
-import { resolveOutputs } from '@widebed/shared';
+import { nodeOutputs } from '@widebed/shared';
 import type { NodeRegistry } from '@widebed/nodes';
 
 export interface GraphLimits {
@@ -60,7 +60,11 @@ export function validateWorkflow(
     }
     const sd = registry.get(s.type)?.descriptor;
     const td = registry.get(t.type)?.descriptor;
-    if (sd && !resolveOutputs(sd, s.config).some((h) => h.id === c.sourceHandle)) err(`"${s.name}" has no output "${c.sourceHandle}" (was a case removed?)`, s.id);
+    if (sd && !nodeOutputs(sd, s).some((h) => h.id === c.sourceHandle)) {
+      err(c.sourceHandle === 'error'
+        ? `"${s.name}" has no “If it fails” output: set its “If this step fails” to “Send to the If it fails path”, or remove that line`
+        : `"${s.name}" has no output "${c.sourceHandle}" (was a case removed?)`, s.id);
+    }
     if (td && !td.inputs.some((h) => h.id === c.targetHandle)) err(`"${t.name}" has no input "${c.targetHandle}"`, t.id);
     if (td?.isTrigger) err(`Trigger "${t.name}" cannot have incoming connections`, t.id);
     if (c.source === c.target) err(`"${s.name}" is connected to itself`, s.id);

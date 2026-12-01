@@ -11,6 +11,7 @@ import {
   emptyDefinition,
   hasPermission,
   CUSTOM_STEP_TYPE,
+  WORKFLOW_FAILED_EVENT,
 } from '@widebed/shared';
 import { canUseStep } from './custom-steps.js';
 import { resolveValue, validateWorkflow } from '@widebed/engine';
@@ -26,7 +27,10 @@ const LIST_LIMIT = 500;
 
 /** Event names that a published version listens to (stored on the workflow for fast lookup). */
 export function eventNamesOf(version: Pick<WorkflowVersion, 'nodes'>): string[] {
-  return [...new Set(version.nodes.filter((n) => n.type === 'trigger.event' && !n.disabled).map((n) => String(n.config.eventName ?? '')).filter(Boolean))];
+  const names = [...new Set(version.nodes.filter((n) => n.type === 'trigger.event' && !n.disabled).map((n) => String(n.config.eventName ?? '')).filter(Boolean))];
+  // “When a workflow fails” workflows are found on a failure through the same list.
+  if (version.nodes.some((n) => n.type === 'trigger.workflowError' && !n.disabled)) names.push(WORKFLOW_FAILED_EVENT);
+  return names;
 }
 
 export function payloadToItems(payload: unknown): Item[] | undefined {
@@ -56,6 +60,14 @@ export function testItems(def: { nodes: { id: string; type: string; config: Reco
   }
   if (body === undefined || body === null) return undefined;
   return [{ json: { body, query: {}, headers: { 'content-type': 'application/json' }, method: String(trigger.config.method ?? 'POST'), test: true } }];
+}
+
+/** Safe test mode: emails go to the person pressing Test run (they need an email address). */
+function safeTestFor(req: Request, wanted: boolean | undefined): { emailTo: string } | null {
+  if (!wanted) return null;
+  const email = req.user?.email?.trim();
+  if (!email) throw unprocessable('Safe test mode sends test emails to you, but your account has no email address. Turn safe test mode off, or ask an Admin to add your email.');
+  return { emailTo: email };
 }
 
 export function workflowsRouter(ctx: AppContext) {
@@ -103,6 +115,17 @@ export function workflowsRouter(ctx: AppContext) {
     for (const id of ids) {
       const c = await repos.credentials.get(id);
       if (!c || !ctx.credentials.visibleTo(user, c)) throw forbidden('A node uses a connection you do not have access to');
+    }
+    // “Run another workflow” / “When a workflow fails”: the person saving must be allowed to run the workflows they pick.
+    const picked = new Set<string>();
+    for (const n of next.nodes) {
+      if (before.get(n.id) === JSON.stringify(n.config)) continue;
+      if (n.type === 'util.runWorkflow' && typeof (n.config as any)?.workflowId === 'string') picked.add((n.config as any).workflowId);
+      if (n.type === 'trigger.workflowError') for (const w of ((n.config as any)?.workflowIds ?? []) as { workflowId?: string }[]) if (w?.workflowId) picked.add(w.workflowId);
+    }
+    for (const id of picked) {
+      const target = id.trim() ? await repos.workflows.get(id.trim()) : null;
+      if (id.trim() && (!target || !canRunWorkflow(user, target))) throw forbidden('A step picks a workflow you are not allowed to run');
     }
   }
 
@@ -439,6 +462,7 @@ export function workflowsRouter(ctx: AppContext) {
       triggerNodeId: body.triggerNodeId,
       triggerItems: body.mode === 'draft' ? testItems(wf.draftDefinition, body.triggerNodeId, body.payload) : payloadToItems(body.payload),
       initiatedBy: req.user!.uid,
+      safeTest: body.mode === 'draft' ? safeTestFor(req, body.safeTest) : null,
     });
     res.status(202).json(result);
   }));
@@ -456,6 +480,7 @@ export function workflowsRouter(ctx: AppContext) {
       triggerItems: testItems(wf.draftDefinition, body.triggerNodeId, body.payload),
       initiatedBy: req.user!.uid,
       untilNodeId: req.params.nodeId,
+      safeTest: safeTestFor(req, body.safeTest),
     });
     res.status(202).json(result);
   }));

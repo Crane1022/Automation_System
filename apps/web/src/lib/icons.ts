@@ -31,6 +31,18 @@ import {
   Package,
   MessageSquareX,
   Image,
+  PencilLine,
+  ArrowDownWideNarrow,
+  CopyMinus,
+  CalendarClock,
+  MessageCircle,
+  Send,
+  LogIn,
+  Siren,
+  Workflow,
+  Sigma,
+  ListTree,
+  FileText,
 } from '@lucide/vue';
 import type { Component } from 'vue';
 
@@ -67,6 +79,18 @@ const map: Record<string, Component> = {
   package: Package,
   'message-square-x': MessageSquareX,
   image: Image,
+  'pencil-line': PencilLine,
+  'arrow-down-wide-narrow': ArrowDownWideNarrow,
+  'copy-minus': CopyMinus,
+  'calendar-clock': CalendarClock,
+  'message-circle': MessageCircle,
+  send: Send,
+  'log-in': LogIn,
+  siren: Siren,
+  workflow: Workflow,
+  sigma: Sigma,
+  'list-tree': ListTree,
+  'file-text': FileText,
 };
 
 export const iconFor = (name: string): Component => map[name] ?? Box;

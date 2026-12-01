@@ -113,8 +113,19 @@ export interface ApiKeyAccess {
   allowedDomains: string[];
 }
 
+/** Safe test mode: a test run from the editor that must not reach guests or change data. */
+export interface SafeTestMode {
+  /** Every email goes to this address (the person testing) instead. */
+  emailTo: string;
+}
+
 export interface NodeServices {
   http: SafeHttpClient;
+  /**
+   * Set during a safe test run. The platform already skips writes (Firebase, Sheets, HTTP POST…);
+   * steps that send messages send them to `emailTo` instead.
+   */
+  safeTest?: SafeTestMode;
   /** API key connection: header name + value, and where it may be sent. */
   apiKey?: (credentialId: string) => Promise<ApiKeyAccess>;
   /** Sets the answer a waiting webhook caller (e.g. a website chat box) receives. */
@@ -137,8 +148,32 @@ export interface NodeServices {
   agent?: (req: AgentRunRequest) => Promise<AgentRunResult>;
   /** Runs user JavaScript in an isolated child process. */
   runCode?: (code: string, input: unknown, opts: { timeoutMs: number; signal: AbortSignal }) => Promise<unknown>;
+  /**
+   * “Run another workflow”: runs the published version of a workflow that starts with
+   * “When called by another workflow”, with these items, and waits for it.
+   * Rejects when it fails (the message says why).
+   */
+  runWorkflow?: (workflowId: string, items: Item[], signal: AbortSignal) => Promise<{ items: Item[]; executionId: string }>;
+  /** Reads a file's text, or its rows (CSV, Excel). The platform's own reader: no internet. */
+  readFile?: (file: { name: string; mimeType: string; data: Uint8Array }, want: FileWant) => Promise<FileContent>;
   /** Pauses the run (status "waiting") for up to the platform's maximum wait. */
   wait?: (ms: number, signal: AbortSignal) => Promise<void>;
+}
+
+export interface FileWant {
+  /** text: all the text (PDF, Word, Excel, text). rows: one row per item (CSV, Excel). */
+  as: 'text' | 'rows';
+  /** Excel: the tab to read ('' = the first one). */
+  sheet?: string;
+  /** Row with the column names (1 = first row). */
+  headerRow?: number;
+}
+export interface FileContent {
+  kind: 'text' | 'html' | 'docx' | 'xlsx' | 'pdf' | 'csv';
+  text?: string;
+  rows?: Record<string, unknown>[];
+  /** Excel: the tabs in the file. */
+  sheets?: string[];
 }
 
 export type FirestoreOp = '==' | '!=' | '<' | '<=' | '>' | '>=' | 'array-contains' | 'in';

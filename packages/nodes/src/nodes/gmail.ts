@@ -9,9 +9,9 @@ import { defineNode, NodeError, requireService, type NodeExecutionContext } from
 
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
-async function token(ctx: NodeExecutionContext<any>) {
-  if (!ctx.node.credentialId) throw new NodeError('Choose a Google account for this node', { code: 'NO_CREDENTIAL' });
-  return requireService(ctx.services, 'googleToken', 'Google access')(ctx.node.credentialId);
+async function token(ctx: NodeExecutionContext<any>, credentialId = ctx.node.credentialId) {
+  if (!credentialId) throw new NodeError('Choose a Google account for this node', { code: 'NO_CREDENTIAL' });
+  return requireService(ctx.services, 'googleToken', 'Google access')(credentialId);
 }
 
 async function gmail(ctx: NodeExecutionContext<any>, accessToken: string, method: string, path: string, body?: unknown) {
@@ -131,8 +131,17 @@ export const gmailSend = defineNode({
     const out: Item[] = [];
     for (let i = 0; i < ctx.items.length; i++) {
       const c = ctx.resolve(ctx.config, ctx.items[i], i);
-      const to = clean(c.to, 'To');
-      if (!to) throw new NodeError('“To” is empty for this item', { code: 'NO_RECIPIENT' });
+      const realTo = clean(c.to, 'To');
+      if (!realTo) throw new NodeError('“To” is empty for this item', { code: 'NO_RECIPIENT' });
+      // Safe test mode: the email goes to the person testing, never to the guest.
+      const safe = ctx.services.safeTest;
+      const to = safe ? safe.emailTo : realTo;
+      if (safe) {
+        const was = [realTo, c.cc && `cc ${clean(c.cc, 'Cc')}`, c.bcc && `bcc ${clean(c.bcc, 'Bcc')}`].filter(Boolean).join(', ');
+        c.cc = '';
+        c.bcc = '';
+        c.subject = `[TEST to ${was}] ${clean(c.subject, 'Subject')}`.slice(0, 900);
+      }
       const name = clean(c.fromName, 'Sender name').replace(/["<>]/g, '');
       const mime = buildMime({
         from: name && email ? `${/^[\x20-\x7e]*$/.test(name) ? `"${name}"` : encodeHeader(name)} <${email}>` : email ?? 'me',
@@ -145,7 +154,8 @@ export const gmailSend = defineNode({
         html: c.format === 'html',
       });
       const res = await gmail(ctx, accessToken, 'POST', '/messages/send', { raw: Buffer.from(mime, 'utf8').toString('base64url') });
-      out.push({ json: c.keepItem ? { ...ctx.items[i]!.json, messageId: res.id, threadId: res.threadId, sentTo: to } : { messageId: res.id, threadId: res.threadId, to } });
+      const test = safe ? { safeTest: `Sent to ${to} instead of ${realTo}` } : {};
+      out.push({ json: c.keepItem ? { ...ctx.items[i]!.json, messageId: res.id, threadId: res.threadId, sentTo: to, ...test } : { messageId: res.id, threadId: res.threadId, to, ...test } });
     }
     return { outputs: { main: out } };
   },
@@ -155,6 +165,40 @@ export const gmailSend = defineNode({
 
 function header(msg: any, name: string): string | null {
   return msg?.payload?.headers?.find((h: any) => h.name.toLowerCase() === name.toLowerCase())?.value ?? null;
+}
+
+export interface GmailAttachmentInfo {
+  name: string;
+  mimeType: string;
+  size: number;
+  attachmentId: string;
+}
+
+/** The attached files of an email (parts with a file name). */
+export function attachmentsOf(payload: any): GmailAttachmentInfo[] {
+  const out: GmailAttachmentInfo[] = [];
+  const walk = (p: any) => {
+    if (!p) return;
+    if (p.filename && p.body?.attachmentId) out.push({ name: String(p.filename), mimeType: String(p.mimeType ?? 'application/octet-stream'), size: Number(p.body.size ?? 0), attachmentId: String(p.body.attachmentId) });
+    (p.parts ?? []).forEach(walk);
+  };
+  walk(payload);
+  return out;
+}
+
+/** Downloads the attachments of one email whose name contains `nameContains` (all when empty). */
+export async function downloadGmailAttachments(ctx: NodeExecutionContext<any>, credentialId: string, messageId: string, nameContains: string): Promise<{ name: string; mimeType: string; data: Uint8Array }[]> {
+  const { accessToken } = await token(ctx, credentialId);
+  const id = encodeURIComponent(messageId.trim());
+  const msg = await gmail(ctx, accessToken, 'GET', `/messages/${id}?format=full`);
+  const want = nameContains.trim().toLowerCase();
+  const files = attachmentsOf(msg?.payload).filter((a) => !want || a.name.toLowerCase().includes(want));
+  const out: { name: string; mimeType: string; data: Uint8Array }[] = [];
+  for (const a of files.slice(0, 10)) {
+    const att = await gmail(ctx, accessToken, 'GET', `/messages/${id}/attachments/${encodeURIComponent(a.attachmentId)}`);
+    out.push({ name: a.name, mimeType: a.mimeType, data: Buffer.from(String(att?.data ?? ''), 'base64url') });
+  }
+  return out;
 }
 
 /** Finds the first text/plain (or text/html) part and decodes it. */
@@ -229,7 +273,7 @@ export const gmailRead = defineNode({
             date: header(msg, 'Date'),
             labels: msg.labelIds ?? [],
             snippet: msg.snippet ?? '',
-            ...(c.includeBody ? { body: extractBody(msg.payload).slice(0, 100_000) } : {}),
+            ...(c.includeBody ? { body: extractBody(msg.payload).slice(0, 100_000), attachments: attachmentsOf(msg.payload).map(({ name, mimeType, size }) => ({ name, mimeType, size })) } : {}),
           },
         });
         if (c.markAsRead) await gmail(ctx, accessToken, 'POST', `/messages/${ref.id}/modify`, { removeLabelIds: ['UNREAD'] });

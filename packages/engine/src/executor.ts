@@ -6,7 +6,7 @@ import type {
   WorkflowDefinition,
   WorkflowNode,
 } from '@widebed/shared';
-import { limitSize, redactSecrets } from '@widebed/shared';
+import { ERROR_HANDLE, limitSize, redactSecrets } from '@widebed/shared';
 import { NodeError, type NodeRegistry, type NodeServices } from '@widebed/nodes';
 import { resolveValue, ExpressionError, type ExpressionScope } from './expressions.js';
 import { reachableFrom, topologicalOrder, validateWorkflow } from './graph.js';
@@ -41,6 +41,11 @@ export interface RunWorkflowOptions {
   hooks?: ExecutionHooks;
   limits?: Partial<EngineLimits>;
   newStepId?: () => string;
+  /**
+   * “Re-run from the failed step”: outputs of steps that finished in the earlier run.
+   * Those steps are not run again; their outputs are used as they were.
+   */
+  reuse?: Record<string, Record<string, Item[]>>;
   /** Test hook to avoid real waiting during retry backoff. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
@@ -89,7 +94,8 @@ function toStepError(err: unknown): StepError {
  * - Each node receives the items emitted on the output handles connected to it.
  * - A node whose inputs received zero items is "skipped" (e.g. the untaken
  *   branch of an IF), and so are nodes downstream of it.
- * - A failing node stops the run (after its retries are used up).
+ * - A failing node stops the run (after its retries are used up), unless its
+ *   “If this step fails” setting lets the failed items carry on (onError).
  */
 export async function runWorkflow(opts: RunWorkflowOptions): Promise<RunResult> {
   const limits = { ...DEFAULT_ENGINE_LIMITS, ...opts.limits };
@@ -176,6 +182,20 @@ export async function runWorkflow(opts: RunWorkflowOptions): Promise<RunResult> 
       duration: null,
     };
 
+    // Finished in the earlier run: take its output over, don't run it again.
+    const reused = opts.reuse?.[node.id];
+    if (reused) {
+      await opts.hooks?.onStepStart?.(step);
+      outputs[node.id] = reused;
+      const first = Object.values(reused).find((l) => l.length)?.[0]?.json;
+      firstJson[node.id] = firstJson[node.name] = first;
+      finish(step, 'success', Date.now(), log({ reusedFromEarlierRun: true, ...Object.fromEntries(Object.entries(reused).map(([h, l]) => [h, l.map((i) => i.json)])) }));
+      step.duration = 0;
+      steps.push(step);
+      await opts.hooks?.onStepFinish?.(step);
+      continue;
+    }
+
     // Not the trigger and nothing arrived → skip (branch not taken).
     if (node.id !== start.id && (incoming === 0 || totalItems === 0)) {
       step.status = 'skipped';
@@ -214,41 +234,89 @@ export async function runWorkflow(opts: RunWorkflowOptions): Promise<RunResult> 
       workflowId: opts.workflowId,
     };
 
-    let lastError: StepError | null = null;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      step.attempt = attempt;
-      try {
-        const res = await impl.execute({
-          executionId: opts.executionId,
-          workflowId: opts.workflowId,
-          node,
-          config,
-          items,
-          inputs,
-          resolve: (value, item, itemIndex) => resolveValue(value, { ...scopeBase, item, itemIndex }),
-          signal,
-          services: opts.services,
-          log: () => undefined,
-        });
-        checkOutputs(node, res.outputs, limits.maxItemsPerNode);
-        outputs[node.id] = res.outputs;
-        const first = Object.values(res.outputs).find((l) => l.length)?.[0]?.json;
-        firstJson[node.id] = first;
-        firstJson[node.name] = first;
-        lastError = null;
-        finish(step, 'success', t0, log(Object.fromEntries(Object.entries(res.outputs).map(([h, l]) => [h, l.map((i) => i.json)]))));
-        break;
-      } catch (err) {
-        lastError = toStepError(err);
-        if (signal.aborted) break;
-        const canRetry = attempt < maxAttempts && lastError.retryable !== false;
-        if (!canRetry) break;
+    /** Runs the node once on these items, with its retries. */
+    const attemptRun = async (runItems: Item[], runInputs: Record<string, Item[]>, indexOffset: number): Promise<{ outputs: Record<string, Item[]> } | { error: StepError }> => {
+      let lastError: StepError = { message: 'failed' };
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        step.attempt = Math.max(step.attempt, attempt);
         try {
-          await sleep(policy.backoffMs * 2 ** (attempt - 1), signal);
-        } catch {
-          break; // cancelled while waiting
+          const res = await impl.execute({
+            executionId: opts.executionId,
+            workflowId: opts.workflowId,
+            node,
+            config,
+            items: runItems,
+            inputs: runInputs,
+            resolve: (value, item, itemIndex) => resolveValue(value, { ...scopeBase, item, itemIndex: (itemIndex ?? 0) + indexOffset }),
+            signal,
+            services: opts.services,
+            log: () => undefined,
+          });
+          checkOutputs(node, res.outputs, limits.maxItemsPerNode);
+          return { outputs: res.outputs };
+        } catch (err) {
+          lastError = toStepError(err);
+          if (signal.aborted) break;
+          const canRetry = attempt < maxAttempts && lastError.retryable !== false;
+          if (!canRetry) break;
+          try {
+            await sleep(policy.backoffMs * 2 ** (attempt - 1), signal);
+          } catch {
+            break; // cancelled while waiting
+          }
         }
       }
+      return { error: lastError };
+    };
+
+    const onError = impl.descriptor.isTrigger ? 'stop' : (node.onError ?? 'stop');
+    let lastError: StepError | null = null;
+    let produced: Record<string, Item[]> | null = null;
+    let partialError: StepError | null = null;
+
+    if (onError === 'stop') {
+      const r = await attemptRun(items, inputs, 0);
+      if ('error' in r) lastError = r.error;
+      else produced = r.outputs;
+    } else {
+      // Failed items carry on (with an `error` field) instead of stopping the run.
+      const failed: { item: Item; error: StepError }[] = [];
+      const merged: Record<string, Item[]> = {};
+      const oneByOne = !!impl.descriptor.itemByItem && Object.keys(inputs).every((h) => h === 'main');
+      if (oneByOne) {
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i]!;
+          const r = await attemptRun([item], { main: [item] }, i);
+          if (signal.aborted) break;
+          if ('error' in r) failed.push({ item, error: r.error });
+          else for (const [h, list] of Object.entries(r.outputs)) (merged[h] ??= []).push(...list);
+        }
+      } else {
+        const r = await attemptRun(items, inputs, 0);
+        if ('error' in r) for (const item of items.length ? items : [{ json: {} }]) failed.push({ item, error: r.error });
+        else Object.assign(merged, r.outputs);
+      }
+      if (signal.aborted) {
+        lastError = { message: 'Execution cancelled' };
+      } else {
+        const errItems: Item[] = failed.map((f) => ({ json: { ...f.item.json, error: { message: f.error.message, ...(f.error.code ? { code: f.error.code } : {}) } } }));
+        if (onError === 'continue') merged.main = [...(merged.main ?? []), ...errItems];
+        else merged[ERROR_HANDLE] = errItems;
+        produced = merged;
+        if (failed.length) {
+          const total = oneByOne ? items.length : failed.length;
+          const where = onError === 'continue' ? 'went on with an error field' : 'went to “If it fails”';
+          partialError = { message: `${failed.length} of ${total} item${total === 1 ? '' : 's'} failed and ${where}: ${failed[0]!.error.message}`, code: 'ITEMS_FAILED' };
+        }
+      }
+    }
+
+    if (produced) {
+      outputs[node.id] = produced;
+      const first = Object.values(produced).find((l) => l.length)?.[0]?.json;
+      firstJson[node.id] = first;
+      firstJson[node.name] = first;
+      finish(step, 'success', t0, log(Object.fromEntries(Object.entries(produced).map(([h, l]) => [h, l.map((i) => i.json)]))), partialError);
     }
 
     if (lastError) {

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { EXECUTION_STATUSES, ROLES } from '@widebed/shared';
+import { EXECUTION_STATUSES, ON_ERROR_MODES, ROLES, STICKY_COLORS } from '@widebed/shared';
 
 /** Request body schemas. Every route validates its input with one of these. */
 
@@ -18,6 +18,7 @@ export const definitionSchema = z.object({
         credentialId: z.string().max(100).nullable().optional(),
         disabled: z.boolean().optional(),
         retry: z.object({ maxAttempts: z.number().int().min(1).max(10), backoffMs: z.number().int().min(0).max(600000) }).optional(),
+        onError: z.enum(ON_ERROR_MODES).optional(),
         notes: z.string().max(2000).optional(),
       }),
     )
@@ -29,6 +30,19 @@ export const definitionSchema = z.object({
     .object({
       timeoutMs: z.number().int().min(1000).max(24 * 3600_000).optional(),
       defaultRetry: z.object({ maxAttempts: z.number().int().min(1).max(10), backoffMs: z.number().int().min(0).max(600000) }).optional(),
+      stickyNotes: z
+        .array(
+          z.object({
+            id,
+            text: z.string().max(5000).default(''),
+            position: z.object({ x: z.number(), y: z.number() }),
+            width: z.number().min(120).max(1600).default(260),
+            height: z.number().min(60).max(1600).default(160),
+            color: z.enum(STICKY_COLORS).default('yellow'),
+          }),
+        )
+        .max(100)
+        .optional(),
     })
     .default({}),
 });
@@ -57,6 +71,8 @@ export const runSchema = z.object({
   triggerNodeId: id.optional(),
   /** Payload handed to the Manual Trigger. Object → 1 item, array → n items. */
   payload: z.unknown().optional(),
+  /** Safe test mode (draft runs only): emails go to the person testing, writes and sends are skipped. */
+  safeTest: z.boolean().optional(),
 });
 
 export const folderSchema = z.object({
@@ -81,10 +97,12 @@ export const inviteUserSchema = z.object({
 export const executionQuerySchema = z.object({
   workflowId: id.optional(),
   status: z.enum(EXECUTION_STATUSES).optional(),
-  triggerType: z.enum(['manual', 'webhook', 'schedule', 'http_event', 'retry']).optional(),
+  triggerType: z.enum(['manual', 'webhook', 'schedule', 'http_event', 'retry', 'workflow', 'workflow_error']).optional(),
   department: z.string().max(80).optional(),
   from: z.string().datetime().optional(),
   to: z.string().datetime().optional(),
+  /** Search inside runs: a phone number, email, booking / unit code or a name. */
+  search: z.string().max(120).optional(),
   cursor: id.optional(),
   limit: z.coerce.number().int().min(1).max(100).default(25),
 });

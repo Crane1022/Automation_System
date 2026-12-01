@@ -73,6 +73,16 @@
   --wb-info-soft: #e2eafc;
 
   --wb-grid: #d3dae6;
+  --wb-sticky-yellow: #fff4c7;
+  --wb-sticky-yellow-line: #ecd27d;
+  --wb-sticky-blue: #e3ecfd;
+  --wb-sticky-blue-line: #a9c1f2;
+  --wb-sticky-green: #e1f5e8;
+  --wb-sticky-green-line: #9dd3b0;
+  --wb-sticky-pink: #fde6ef;
+  --wb-sticky-pink-line: #efaac4;
+  --wb-sticky-gray: #eef1f6;
+  --wb-sticky-gray-line: #c6cfdd;
 
   /* Sidebar: always navy */
   --wb-nav-bg: #0f1a33;
@@ -114,6 +124,16 @@
   --wb-info-soft: #14284a;
 
   --wb-grid: #1c2b47;
+  --wb-sticky-yellow: #3a3415;
+  --wb-sticky-yellow-line: #6b5d22;
+  --wb-sticky-blue: #18284a;
+  --wb-sticky-blue-line: #2f4a80;
+  --wb-sticky-green: #15301f;
+  --wb-sticky-green-line: #2c5c3c;
+  --wb-sticky-pink: #3a1b29;
+  --wb-sticky-pink-line: #6e3550;
+  --wb-sticky-gray: #1b2538;
+  --wb-sticky-gray-line: #33425f;
 
   --wb-nav-bg: #08101f;
   --wb-nav-line: #17233d;
@@ -349,6 +369,7 @@ button svg {
 .vue-flow__edge:hover .vue-flow__edge-path {
   stroke: var(--wb-brand);
 }
+.vue-flow__node-sticky { z-index: -1 !important; }
 .vue-flow__edge.wb-edge-active .vue-flow__edge-path {
   stroke: var(--wb-ok);
   stroke-width: 2.25;

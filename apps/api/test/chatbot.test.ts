@@ -515,7 +515,7 @@ describe('Website chat that knows the guest (template)', () => {
   function definition(): WorkflowDefinition {
     const def = structuredClone(tpl.definition);
     for (const n of def.nodes) {
-      if (n.type === 'data.firebaseRead') n.credentialId = 'cred_pms';
+      if (n.type.startsWith('data.firebase')) n.credentialId = 'cred_pms';
       if (n.type === 'ai.classify') n.credentialId = 'cred_gemini';
       if (n.type === 'comm.sheetsRead') { n.credentialId = 'cred_google'; n.config.spreadsheet = SHEET; }
       if (n.type === 'ai.chatbot') {
@@ -543,7 +543,9 @@ describe('Website chat that knows the guest (template)', () => {
       return guests.filter((g: any) => o.where.every((w: any) => g.data[w.field] === w.value)).slice(0, o.limit).map((g) => ({ ...g, path: `tenants/TEN-0001/private/${g.id}` }));
     },
     get: async () => null,
+    update: async (path: string, data: Record<string, unknown>, merge: boolean) => void writes.push({ path, data, merge }),
   };
+  const writes: { path: string; data: Record<string, unknown>; merge: boolean }[] = [];
   async function run(body: Record<string, unknown>, ai: ReturnType<typeof fakeAi>) {
     const replies: any[] = [];
     const svc: NodeServices = {
@@ -601,6 +603,44 @@ describe('Website chat that knows the guest (template)', () => {
     expect(ai.calls[1]!.system).toContain('No booking found for this phone number.');
     expect(queries.slice(before).map((q) => q.collection)).toEqual(['tenants/*/private']);
     expect(web.sheetReads.at(-1)).toBe('System Prompt');
+  });
+
+  it('an owner who wants a call back is saved as a PMS website lead, and the lead line is not shown', async () => {
+    writes.length = 0;
+    const reply = 'Thank you, Ana Lee. Our team will contact you at **+60123456789** as soon as possible.\n[[lead: Property: Skyline Embassy; State: Kuala Lumpur; Unit type: 2 bedroom; Rental: Short-term; Best time: Weekday evenings; Note: Owns a 2 bedroom unit and wants Widebed to manage it.]]';
+    const ai = fakeAi(['{"category":"Customer Service Team","reason":"owner"}', JSON.stringify({ reply })]);
+    const { r, replies } = await run({ action: 'message', message: 'Contact me?: Yes, please contact me · Unit type: 2 bedroom', sessionId: 'web-abc/../x', page: 'https://www.widebed.com/', profile: profile('+60123456789', 'ana@example.com') }, ai);
+    expect(r.status).toBe('success');
+    expect(replies).toEqual([{ reply: 'Thank you, Ana Lee. Our team will contact you at **+60123456789** as soon as possible.' }]);
+    // The bot is told how to treat owners, where numbers may come from, and may search those two tabs.
+    expect(ai.calls[1]!.system).toContain('[OWNERS WHO WANT US TO MANAGE THEIR UNIT]');
+    expect(ai.calls[1]!.system).toContain('Never make up or guess a phone number');
+    expect(ai.calls[1]!.system).toContain('"Property Units"');
+    expect(ai.calls[1]!.system).toContain('"Customer Service Team"');
+    // A “/” in the chat id can't reach another document.
+    expect(writes).toEqual([
+      { path: 'websiteOwnerLeads/web-abc_.._x', merge: true, data: {
+        ownerName: 'Ana Lee', property: 'Skyline Embassy', state: 'Kuala Lumpur', unitType: '2 bedroom', rentType: 'Short-term', bestTime: 'Weekday evenings',
+        note: 'Owns a 2 bedroom unit and wants Widebed to manage it.', source: 'Website chat', status: 'new', sessionId: 'web-abc/../x', page: 'https://www.widebed.com/', createdAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
+      } },
+      { path: 'websiteOwnerLeads/web-abc_.._x/private/main', merge: true, data: { phone: '+60123456789', phoneKey: '60123456789', email: 'ana@example.com' } },
+    ]);
+  });
+
+  it('a normal answer saves no lead; a lead the PMS refuses still gets the reply', async () => {
+    writes.length = 0;
+    let { replies } = await run({ action: 'message', message: 'Wifi?', sessionId: 's5', profile: profile('+60123456789', 'ana@example.com') }, fakeAi(['{"category":"FAQ","reason":"x"}', '{"reply":"I don\'t have a contact number for that property."}']));
+    expect(replies).toEqual([{ reply: "I don't have a contact number for that property." }]);
+    expect(writes).toEqual([]);
+
+    const update = fs.update;
+    fs.update = async () => { throw new Error('Collection “websiteOwnerLeads” is not allowed'); };
+    try {
+      const r2 = await run({ action: 'message', message: 'Yes', sessionId: 's6', profile: profile('+60123456789', 'ana@example.com') }, fakeAi(['{"category":"FAQ","reason":"x"}', JSON.stringify({ reply: '[[lead: Property: Avara]]' })]));
+      expect(r2.replies).toEqual([{ reply: 'Thank you! Our team will contact you as soon as possible.' }]);
+    } finally {
+      fs.update = update;
+    }
   });
 
   it('End chat forgets the conversation', async () => {

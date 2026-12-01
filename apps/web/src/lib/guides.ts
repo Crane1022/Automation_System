@@ -183,6 +183,70 @@ export const GUIDES: Record<GuideKey, Guide> = {
         tip: 'Share the sheet with the Google account of the node, or Google will say it cannot open it.',
       },
       {
+        title: 'Change data without code',
+        steps: [
+          'Edit Fields: add, change, rename or remove fields, e.g. guestName = {{ $json.name.trim() }}.',
+          'Sort: put items in order, e.g. by checkInDate (oldest first). Empty values go last.',
+          'Remove Duplicates: keep one item per phoneKey or email, so nobody gets the same message twice.',
+          'Date & Time: the day before check-in, “1 Dec 2026” for emails, or the nights between two dates.',
+        ],
+      },
+      {
+        title: 'WhatsApp and Telegram',
+        steps: [
+          'WhatsApp / SMS (GoHighLevel): Credentials → API key / token → website services.leadconnectorhq.com, header Authorization, key “Bearer pit-…”.',
+          'In the step: send to a phone number (add your GoHighLevel location ID) or to a contact ID.',
+          'WhatsApp only delivers free text if the guest wrote to you in the last 24 hours. Otherwise GoHighLevel answers with an error.',
+          'Telegram: make a bot with @BotFather, then Credentials → API key / token → website api.telegram.org, key = the bot token. Add the bot to your team group.',
+        ],
+        tip: 'With Safe test on, WhatsApp and Telegram messages are not sent — the step shows what it would have sent.',
+      },
+      {
+        title: 'Workflows that work together',
+        steps: [
+          'Shared piece: start a workflow with “When Called by Another Workflow” and publish it.',
+          'Use it: add “Run Another Workflow” and pick it. What its last step outputs comes back.',
+          'Alerts: start a workflow with “When a Workflow Fails”, add e.g. a Telegram step with {{ $json.workflowName }} failed: {{ $json.error }}, publish it and switch it Active.',
+        ],
+        tip: 'Test runs never start “When a Workflow Fails”, so you can test safely.',
+      },
+      {
+        title: 'Files and totals',
+        steps: [
+          'Read a File: the PDF attached to an email, a CSV / Excel link, or a file sent to the webhook.',
+          'As text: e.g. a TNB bill → then “AI Pull Out Details” for amount and due date.',
+          'As rows: each row of a CSV / Excel file becomes an item.',
+          'Group and Sum: totals per unit, owner or month (count, sum, average…).',
+          'Split Out: one item per value of a list, e.g. per room of a booking.',
+        ],
+      },
+      {
+        title: 'When a step fails',
+        steps: [
+          'Click the step → “If this step fails”.',
+          'Stop the whole run: as before, nothing after it runs.',
+          'Skip it and carry on: the failed items go on with an “error” field.',
+          'Send it to the “If it fails” path: a red output appears. Connect it to e.g. an alert email.',
+          'Emails, HTTP, Firebase and AI steps then work one item at a time, so one bad email address doesn’t stop the others.',
+        ],
+        tip: 'The step shows in orange how many items failed. Open the run to see each error.',
+      },
+      {
+        title: 'Safe test',
+        steps: [
+          'Leave “Safe test” (next to Test run) on while you build.',
+          'Every email in the test goes to you, with the real address in the subject.',
+          'Firebase and Google Sheets writes, and HTTP POST/PUT/DELETE requests, are skipped — the PMS is not changed.',
+          'Switch it off only for a real test, e.g. one email to your own booking.',
+        ],
+        tip: 'Published runs (schedules, webhooks) are never in safe test mode.',
+      },
+      {
+        title: 'Sticky notes',
+        steps: ['Click the note button in the canvas toolbar.', 'Type what this part of the workflow does, or who to ask.', 'Drag it, resize it from the bottom-right corner, pick a colour, or delete it.'],
+        tip: 'Notes never run. Sticky notes from n8n files are imported too.',
+      },
+      {
         title: 'Dates without code',
         steps: [
           'In IF or Filter, pick a date check: “is tomorrow”, “is more than … days ago”, “is within the next … days”…',
@@ -230,6 +294,15 @@ export const GUIDES: Record<GuideKey, Guide> = {
         title: 'Find a run',
         steps: ['Use the filters for workflow, status and trigger.', 'Example: Workflow = “Tenant Reminder”, Status = Failed shows only the failures of that workflow.', 'Click a row to see every step.'],
       },
+      {
+        title: 'Search inside runs',
+        steps: [
+          'Type a guest’s phone number, email, a booking or unit code (WB-1029, B-12-03) or a name in the search box.',
+          'You see every run that had it in its data — e.g. “did this guest get the check-in email?”.',
+          'Phone numbers match with or without the 60 / 0 in front. Whole values only: type the full number or email.',
+        ],
+        tip: 'Runs from before this update can’t be searched. Fields that look secret (passwords, tokens) are never searchable.',
+      },
     ],
   },
 
@@ -244,14 +317,15 @@ export const GUIDES: Record<GuideKey, Guide> = {
       {
         title: 'Retry or cancel',
         steps: [
-          'Retry: runs it again with the same starting data — useful after fixing a connection.',
+          'Re-run from the failed step: the steps that finished keep their results and do not run again — no second email for them. Only the failed step and the ones after it run.',
+          'Retry from the start: runs every step again with the same starting data.',
           'Cancel: stops a run that is still running or waiting.',
         ],
         example: {
           title: 'Example',
           lines: ['Error: “Google connection expired”.', 'Fix: Credentials → reconnect the Google account.', 'Then come back here and press Retry.'],
         },
-        tip: 'Be careful retrying runs that already sent emails — the emails will be sent again.',
+        tip: 'The failed step itself runs again for all its items. If it sent some emails before it failed, those go out again — set its “If this step fails” to carry on so each item is handled on its own.',
       },
     ],
   },

@@ -184,6 +184,11 @@ function setField(key: string, v: unknown) {
   emit('update', { config: { ...props.data.config, [key]: v } });
 }
 const retryEnabled = computed(() => !!props.data.retry);
+const onErrorOptions = [
+  { value: 'stop', label: 'Stop the whole run', help: 'Nothing after this step runs (as before).' },
+  { value: 'continue', label: 'Skip it and carry on', help: 'Failed items go on to the next step with an error field.' },
+  { value: 'errorOutput', label: 'Send it to the “If it fails” path', help: 'Adds a red output you can connect, e.g. to an alert email.' },
+] as const;
 
 /** Website chat box code for webhooks that send back a reply. */
 const widgetSnippet = computed(
@@ -363,6 +368,18 @@ const docsHtml = computed(() => {
             <AlertTriangle class="size-3.5 shrink-0 mt-0.5" />This date and time has already passed, so it will not run. Pick a later time.
           </div>
         </div>
+
+        <fieldset v-if="desc && !desc.isTrigger" class="border-t border-line pt-3 space-y-1.5">
+          <legend class="text-[12px] font-medium text-muted mb-1.5">If this step fails</legend>
+          <label v-for="o in onErrorOptions" :key="o.value" class="flex items-start gap-2.5 p-2 rounded-md border text-[13px] cursor-pointer" :class="(data.onError ?? 'stop') === o.value ? 'border-brand bg-brand-soft/40' : 'border-line'">
+            <input type="radio" class="mt-0.5 accent-[var(--wb-brand)]" name="wb-on-error" :value="o.value" :checked="(data.onError ?? 'stop') === o.value" :disabled="readonly" @change="emit('update', { onError: o.value === 'stop' ? undefined : o.value })" />
+            <span><span class="font-medium">{{ o.label }}</span><span class="block text-[12px] text-subtle">{{ o.help }}</span></span>
+          </label>
+          <p v-if="(data.onError ?? 'stop') !== 'stop'" class="text-[11px] text-subtle">
+            {{ desc.itemByItem ? 'This step then runs one item at a time, so one bad item does not stop the others.' : 'This step works on all items together, so if it fails, all its items take this path.' }}
+            Failed items get an <code>error</code> field with the message.
+          </p>
+        </fieldset>
 
         <details class="border-t border-line pt-3">
           <summary class="text-[12px] font-medium text-muted cursor-pointer">Node settings</summary>

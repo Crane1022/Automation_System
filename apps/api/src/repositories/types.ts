@@ -47,6 +47,14 @@ export interface StoredExecution extends Execution {
   definitionJson?: string | null;
   /** "Test node" runs stop after this node. */
   untilNodeId?: string | null;
+  /** Search inside runs: tokens from the run's data (phones, emails, codes, names). Never returned by the API. */
+  searchTokens?: string[];
+  /** Failed runs: what each finished step output (JSON), so the run can start again from the failed step. Never returned by the API. */
+  resumeJson?: string | null;
+  /** A run started from a failed step: the outputs it takes over instead of running those steps (JSON). Never returned by the API. */
+  reuseJson?: string | null;
+  /** “Run another workflow”: how many levels deep this run is (0 = started normally). */
+  depth?: number;
   /** Webhook runs: the answer set by a "Respond to Webhook" step, as JSON ({ status, body }). Never returned by the API. */
   webhookResponseJson?: string | null;
 }
@@ -126,6 +134,8 @@ export interface ExecutionsRepo {
   list(filter: ExecutionFilter, limit: number, cursor?: string): Promise<Page<Execution>>;
   count(filter: ExecutionFilter): Promise<number>;
   listByStatus(statuses: ExecutionStatus[], limit: number): Promise<StoredExecution[]>;
+  /** Runs whose search tokens include this token (any order; the caller sorts and filters). */
+  search(token: string, limit: number): Promise<StoredExecution[]>;
   upsertStep(step: ExecutionStep): Promise<void>;
   listSteps(executionId: string): Promise<ExecutionStep[]>;
 }

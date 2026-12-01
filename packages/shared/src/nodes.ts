@@ -38,8 +38,10 @@ export type FieldType =
   | 'timezone'
   /** Picks a saved connection of `credentialProvider`; value is its id ('' = none). */
   | 'credential'
-  /** A list of small records; each record has the fields in `itemFields` (string / text / number only). */
-  | 'list';
+  /** A list of small records; each record has the fields in `itemFields` (string / text / number / select). */
+  | 'list'
+  /** Picks another workflow (value: its workflowId). */
+  | 'workflow';
 
 export interface FieldDescriptor {
   key: string;
@@ -95,6 +97,12 @@ export interface NodeDescriptor {
   dynamicOutputs?: { from: string; labelKey: string; fallback?: { id: string; label: string } };
   /** Whether automatic retry is safe (idempotent or read-only operations). */
   retryable: boolean;
+  /**
+   * Each item is handled on its own (one email, one request… per item). When the step's
+   * “If this step fails” is not “stop”, the engine then runs it one item at a time,
+   * so a failing item doesn't stop the others.
+   */
+  itemByItem?: boolean;
   /** Markdown documentation shown in the settings panel. */
   docs: string;
   /** Phase in which the node becomes available. Unavailable nodes are not listed. */
@@ -118,6 +126,15 @@ export function resolveOutputs(d: NodeDescriptor, config: Record<string, unknown
     .map((c, i) => ({ id: c.id as string, label: String(c[d.dynamicOutputs!.labelKey] || `Case ${i + 1}`) }));
   if (d.dynamicOutputs.fallback) out.push(d.dynamicOutputs.fallback);
   return out;
+}
+
+/**
+ * Every output a step on the canvas has: its normal outputs, plus “If it fails”
+ * when the step is set to send failed items there.
+ */
+export function nodeOutputs(d: NodeDescriptor, node: { config?: Record<string, unknown>; onError?: string }): HandleDescriptor[] {
+  const out = resolveOutputs(d, node.config);
+  return node.onError === 'errorOutput' && !d.isTrigger ? [...out, { id: 'error', label: 'If it fails' }] : out;
 }
 
 /** Fields of a node type that hold a connection id in the config (besides the main "Connection"). */

@@ -76,8 +76,8 @@ export function createFirestoreRepositories(db: Firestore, opts: { retentionDays
     return { ...rest, triggerItems: triggerItemsJson ? JSON.parse(triggerItemsJson) : null };
   };
   const toPublicExec = (raw: any): Execution => {
-    const { expireAt: _e, triggerItemsJson: _t, triggerNodeId: _n, definitionJson: _d, untilNodeId: _u, webhookResponseJson: _w, ...rest } = raw;
-    return rest;
+    const { expireAt: _e, triggerItemsJson: _t, triggerNodeId: _n, definitionJson: _d, untilNodeId: _u, webhookResponseJson: _w, depth: _dp, searchTokens: _s, resumeJson: _r, reuseJson: _ru, ...rest } = raw;
+    return { ...rest, resumable: !!_r };
   };
   const fromStoredExec = (e: Partial<StoredExecution>) => {
     const { triggerItems, ...rest } = e;
@@ -196,6 +196,10 @@ export function createFirestoreRepositories(db: Firestore, opts: { retentionDays
       async count(f) { return (await applyExecFilter(C.executions, f).count().get()).data().count; },
       async listByStatus(statuses, limit) {
         return (await C.executions.where('status', 'in', statuses).limit(limit).get()).docs.map((d) => toStoredExec(d.data()));
+      },
+      async search(token, limit) {
+        // No orderBy: a single-field index is enough (the caller sorts).
+        return (await C.executions.where('searchTokens', 'array-contains', token).limit(limit).get()).docs.map((d) => toStoredExec(d.data()));
       },
       async upsertStep(s) {
         const { inputData, outputData, ...rest } = s;
