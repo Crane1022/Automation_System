@@ -117,6 +117,8 @@ export interface ApiKeyAccess {
 export interface SafeTestMode {
   /** Every email goes to this address (the person testing) instead. */
   emailTo: string;
+  /** "Preview" (send nothing): emails are written down for the preview but not sent at all, not even to the person testing. */
+  dryRun?: boolean;
 }
 
 export interface NodeServices {

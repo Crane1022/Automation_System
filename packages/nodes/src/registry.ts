@@ -9,6 +9,7 @@ import { eventTrigger, scheduleTrigger } from './nodes/triggers.js';
 import { codeNode } from './nodes/code.js';
 import { firebaseCreate, firebaseDelete, firebaseNextNumber, firebaseRead, firebaseUpdate } from './nodes/firebase.js';
 import { gmailRead, gmailSend } from './nodes/gmail.js';
+import { settingsNode } from './nodes/settings.js';
 import { sheetsCreateRow, sheetsRead, sheetsUpdateRow } from './nodes/sheets.js';
 import { aiAgent, aiChat, aiClassify, aiExtract } from './nodes/ai.js';
 import { aiChatbot, aiChatForget } from './nodes/chatbot.js';
@@ -79,7 +80,7 @@ export function createDefaultRegistry(): NodeRegistry {
     // logic
     ifCondition, switchNode, filterNode, mergeNode, loopNode, waitNode, combineNode, limitNode, sortNode, removeDuplicatesNode, groupSumNode, splitOutNode, runWorkflowNode,
     // data
-    editFieldsNode, dateTimeNode, readFileNode, httpRequest, respondWebhook, codeNode, firebaseRead, firebaseCreate, firebaseUpdate, firebaseDelete, firebaseNextNumber,
+    editFieldsNode, dateTimeNode, readFileNode, httpRequest, respondWebhook, codeNode, firebaseRead, firebaseCreate, firebaseUpdate, firebaseDelete, firebaseNextNumber, settingsNode,
     // communication
     gmailSend, gmailRead, ghlMessage, telegramSend,
     sheetsRead, sheetsCreateRow, sheetsUpdateRow,

@@ -12,7 +12,11 @@ import {
   hasPermission,
   CUSTOM_STEP_TYPE,
   WORKFLOW_FAILED_EVENT,
+  dataChips,
+  describeSchedule,
 } from '@widebed/shared';
+import { scheduleTriggerSchema } from '@widebed/nodes';
+import { nextRun } from '../services/scheduler.js';
 import { canUseStep } from './custom-steps.js';
 import { resolveValue, validateWorkflow } from '@widebed/engine';
 import type { AppContext } from '../context.js';
@@ -336,7 +340,7 @@ export function workflowsRouter(ctx: AppContext) {
     await checkDefinitionRights(req.user!, definition, wf.draftDefinition);
     const issues = validateWorkflow(definition, ctx.registry);
     const updatedAt = nowIso();
-    await repos.workflows.update(wf.workflowId, { draftDefinition: definition, updatedAt });
+    await repos.workflows.update(wf.workflowId, { draftDefinition: definition, updatedAt, draftUpdatedAt: updatedAt });
     res.json({ updatedAt, issues });
   }));
 
@@ -444,9 +448,11 @@ export function workflowsRouter(ctx: AppContext) {
     const wf = await load(req, 'edit');
     const v = await repos.versions.get(`${wf.workflowId}_v${Number(req.params.n)}`);
     if (!v) throw notFound('Version not found');
+    const now = nowIso();
     await repos.workflows.update(wf.workflowId, {
       draftDefinition: { schemaVersion: 1, nodes: v.nodes, connections: v.connections, settings: v.settings ?? {} },
-      updatedAt: nowIso(),
+      updatedAt: now,
+      draftUpdatedAt: now,
     });
     res.json({ ok: true });
   }));
@@ -454,6 +460,8 @@ export function workflowsRouter(ctx: AppContext) {
   // Run the whole workflow (draft = test run from the editor).
   r.post('/:id/run', ah(async (req, res) => {
     const body = runSchema.parse(req.body ?? {});
+    // A preview never runs the live version: that would send for real.
+    if (body.preview && body.mode !== 'draft') throw badRequest('Preview runs the draft only (mode "draft").');
     const wf = await load(req, body.mode === 'draft' ? 'edit' : 'run');
     const result = await ctx.executions.start({
       workflow: wf,
@@ -462,7 +470,7 @@ export function workflowsRouter(ctx: AppContext) {
       triggerNodeId: body.triggerNodeId,
       triggerItems: body.mode === 'draft' ? testItems(wf.draftDefinition, body.triggerNodeId, body.payload) : payloadToItems(body.payload),
       initiatedBy: req.user!.uid,
-      safeTest: body.mode === 'draft' ? safeTestFor(req, body.safeTest) : null,
+      safeTest: body.mode !== 'draft' ? null : body.preview ? { emailTo: req.user!.email?.trim() || 'preview@example.invalid', dryRun: true } : safeTestFor(req, body.safeTest),
     });
     res.status(202).json(result);
   }));
@@ -485,6 +493,76 @@ export function workflowsRouter(ctx: AppContext) {
     res.status(202).json(result);
   }));
 
+  /** The newest of the last 10 runs that reached this step (or the newest run, when none did). */
+  async function latestRunWith(workflowId: string, nodeId: string) {
+    const runs = (await repos.executions.list({ workflowId }, 10)).items;
+    let chosen: { id: string; steps: Awaited<ReturnType<typeof repos.executions.listSteps>> } | null = null;
+    for (const run of runs) {
+      const steps = await repos.executions.listSteps(run.executionId);
+      if (!chosen) chosen = { id: run.executionId, steps };
+      if (steps.some((st) => st.nodeId === nodeId)) {
+        chosen = { id: run.executionId, steps };
+        break;
+      }
+    }
+    return chosen;
+  }
+
+  /**
+   * GET /api/workflows/:id/available-fields?nodeId=
+   * The fields this step received in the last run, as insert buttons (“Guest name” → {{ $json.guestName }}).
+   */
+  r.get('/:id/available-fields', ah(async (req, res) => {
+    const wf = await load(req, 'edit');
+    const nodeId = z.string().min(1).max(200).parse(req.query.nodeId);
+    const chosen = await latestRunWith(wf.workflowId, nodeId);
+    const target = chosen?.steps.find((st) => st.nodeId === nodeId);
+    const first = (v: unknown) => (Array.isArray(v) ? (v.find((x) => x && typeof x === 'object') as Record<string, unknown> | undefined) : undefined);
+    let item = first(target?.inputData);
+    // The step did not run yet: offer what the step before it put out (when there is exactly one).
+    if (!item && chosen) {
+      const before = wf.draftDefinition.connections.filter((c) => c.target === nodeId).map((c) => c.source);
+      const prev = before.length === 1 ? chosen.steps.find((st) => st.nodeId === before[0] && st.status === 'success') : undefined;
+      const out = prev?.outputData as Record<string, unknown> | undefined;
+      item = first(out && !Array.isArray(out) ? out.main ?? Object.values(out).find(Array.isArray) : out);
+    }
+    res.json({ fromRun: !!item, executionId: chosen?.id ?? null, fields: dataChips(item) });
+  }));
+
+  /**
+   * GET /api/workflows/:id/publish-check
+   * What the publish checklist needs from the server: the newest test run and when the draft's schedules run next.
+   */
+  r.get('/:id/publish-check', ah(async (req, res) => {
+    const wf = await load(req, 'edit');
+    const recent = (await repos.executions.list({ workflowId: wf.workflowId }, 50)).items;
+    const test = recent.filter((e) => e.isTestRun).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
+    const now = Date.now();
+    const schedules = wf.draftDefinition.nodes
+      .filter((n) => n.type === 'trigger.schedule' && !n.disabled)
+      .map((n): { nodeId: string; nodeName: string; description: string | null; timezone: string | null; nextRunAt: string | null } => {
+        const cfg = scheduleTriggerSchema.safeParse(n.config ?? {});
+        if (!cfg.success) return { nodeId: n.id, nodeName: n.name, description: null, timezone: null, nextRunAt: null };
+        let at: number | null = null;
+        try {
+          at = nextRun(cfg.data, now);
+        } catch {
+          at = null;
+        }
+        return { nodeId: n.id, nodeName: n.name, description: describeSchedule(cfg.data), timezone: cfg.data.timezone, nextRunAt: at === null ? null : new Date(at).toISOString() };
+      });
+    res.json({
+      // Only real draft edits count; renaming, sharing or switching on/off do not.
+      draftSavedAt: wf.draftUpdatedAt ?? wf.updatedAt,
+      status: wf.status,
+      publishedVersion: wf.publishedVersion,
+      lastTest: test
+        ? { executionId: test.executionId, status: test.status, createdAt: test.createdAt, startedAt: test.startedAt, summary: test.summary ?? test.errorSummary ?? null, safeTest: !!test.safeTest }
+        : null,
+      schedules,
+    });
+  }));
+
   /**
    * POST /api/workflows/:id/preview-expression { nodeId, value }
    * Works out a field's {{ formulas }} with the data of this workflow's latest run, so the editor
@@ -493,16 +571,7 @@ export function workflowsRouter(ctx: AppContext) {
   r.post('/:id/preview-expression', ah(async (req, res) => {
     const wf = await load(req, 'edit');
     const body = z.object({ nodeId: z.string().max(200), value: z.string().max(20_000) }).parse(req.body ?? {});
-    const runs = (await repos.executions.list({ workflowId: wf.workflowId }, 10)).items;
-    let chosen: { id: string; steps: Awaited<ReturnType<typeof repos.executions.listSteps>> } | null = null;
-    for (const run of runs) {
-      const steps = await repos.executions.listSteps(run.executionId);
-      if (!chosen) chosen = { id: run.executionId, steps };
-      if (steps.some((st) => st.nodeId === body.nodeId)) {
-        chosen = { id: run.executionId, steps };
-        break;
-      }
-    }
+    const chosen = await latestRunWith(wf.workflowId, body.nodeId);
     const listOf = (out: unknown): Record<string, unknown>[] => {
       const main = out && typeof out === 'object' && !Array.isArray(out) ? (out as Record<string, unknown>).main ?? Object.values(out as object).find(Array.isArray) : out;
       return Array.isArray(main) ? (main.filter((x) => x && typeof x === 'object') as Record<string, unknown>[]) : [];

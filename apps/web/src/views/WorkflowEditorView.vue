@@ -9,9 +9,9 @@ import { Controls } from '@vue-flow/controls';
 import { MiniMap } from '@vue-flow/minimap';
 import {
   AlertTriangle, ArrowLeft, Check, Copy, CopyPlus, Download, GitCompare, Hand, History, Loader2, Maximize, MousePointer2, Network, Play, Plus,
-  Redo2, Rocket, Save, Settings2, Spline, SquareDashedMousePointer, StickyNote as StickyIcon, Trash2, Undo2, X,
+  Redo2, Rocket, Save, Settings2, SlidersHorizontal, Spline, SquareDashedMousePointer, StickyNote as StickyIcon, Trash2, Undo2, X,
 } from '@lucide/vue';
-import { CUSTOM_STEP_TYPE, nodeOutputs, type HandleDescriptor, type StickyNote } from '@widebed/shared';
+import { CUSTOM_STEP_TYPE, cleanReminders, nodeOutputs, type HandleDescriptor, type StickyNote } from '@widebed/shared';
 import type {
   Execution, ExecutionStep, NodeDescriptor, ValidationIssue, Workflow, WorkflowDefinition, WorkflowVersion,
 } from '@widebed/shared';
@@ -29,6 +29,7 @@ import NodeSettingsPanel from '@/components/editor/NodeSettingsPanel.vue';
 import ExecutionPanel from '@/components/editor/ExecutionPanel.vue';
 import Modal from '@/components/ui/Modal.vue';
 import VersionCompare from '@/components/editor/VersionCompare.vue';
+import PublishChecklist from '@/components/editor/PublishChecklist.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import type { WbNodeData, WbStickyData } from '@/components/editor/types';
 
@@ -97,7 +98,14 @@ async function loadWebhooks() {
 
 /* Workflow settings: timeout and default retry policy (saved with the draft). */
 const showSettings = ref(false);
-const settingsForm = ref({ timeoutMin: '', retryOn: false, maxAttempts: 3, backoffMs: 1000 });
+const settingsForm = ref({ timeoutMin: '', retryOn: false, maxAttempts: 3, backoffMs: 1000, reminders: '' });
+/** The workflow has a “Settings” step: staff can change its values on the Settings page. */
+const hasStaffSettings = computed(() => nodes.value.some((n) => (n.data as { nodeType?: string } | undefined)?.nodeType === 'data.settings'));
+async function openStaffSettings() {
+  if (dirty.value && canEdit.value && !(await save(true))) return;
+  router.push(`/workflows/${workflowId.value}/settings`);
+}
+
 function openSettings() {
   const st = wf.value?.draftDefinition.settings ?? {};
   settingsForm.value = {
@@ -105,6 +113,7 @@ function openSettings() {
     retryOn: !!st.defaultRetry,
     maxAttempts: st.defaultRetry?.maxAttempts ?? 3,
     backoffMs: st.defaultRetry?.backoffMs ?? 1000,
+    reminders: (st.publishReminders ?? []).join('\n'),
   };
   showSettings.value = true;
 }
@@ -112,7 +121,9 @@ function applySettings() {
   if (!wf.value) return;
   const f = settingsForm.value;
   const minutes = Number(f.timeoutMin);
+  const reminders = cleanReminders(f.reminders);
   wf.value.draftDefinition.settings = {
+    ...(reminders.length ? { publishReminders: reminders } : {}),
     ...(minutes > 0 ? { timeoutMs: Math.round(minutes * 60000) } : {}),
     ...(f.retryOn ? { defaultRetry: { maxAttempts: Math.min(10, Math.max(1, Number(f.maxAttempts))), backoffMs: Math.max(0, Number(f.backoffMs)) } } : {}),
   };
@@ -538,6 +549,11 @@ async function load() {
     if (wf.value.draftDefinition.nodes.length) setTimeout(() => fitView({ padding: 0.3, maxZoom: 1 }), 50);
     validate();
     loadWebhooks();
+    // From the template setup: “Publish and turn on…” opens the checklist straight away.
+    if (route.query.publish === '1' && wf.value.permissions.publish) {
+      router.replace({ query: { ...route.query, publish: undefined } });
+      publish();
+    }
   } catch (err) {
     loadError.value = (err as Error).message;
   }
@@ -562,9 +578,46 @@ async function save(silent = false) {
   }
 }
 
+/* Publish: a checklist first (connections, problems, last test, next run, changes, reminders). */
+const showChecklist = ref(false);
+const publishing = ref(false);
 async function publish() {
   if (!wf.value) return;
   if (dirty.value && !(await save(true))) return;
+  await validate();
+  showChecklist.value = true;
+}
+/** “Use this Gmail for all N email steps” in the checklist. */
+function fillConnections(nodeIds: string[], credentialId: string) {
+  for (const id of nodeIds) updateNodeData(id, { credentialId });
+  nextTick(() => {
+    commit();
+    save(true);
+  });
+}
+function showStep(nodeId: string) {
+  showChecklist.value = false;
+  selectedId.value = nodeId;
+  if (findNode(nodeId)) fitView({ nodes: [nodeId], maxZoom: 1.2, duration: 300, padding: 0.6 });
+}
+async function testFromChecklist() {
+  safeTest.value = true;
+  await run();
+}
+async function publishFromChecklist(turnOn: boolean) {
+  if (publishing.value) return;
+  publishing.value = true;
+  try {
+    if (await doPublish() && turnOn && wf.value?.status !== 'active') await toggleActive();
+    showChecklist.value = false;
+  } finally {
+    publishing.value = false;
+  }
+}
+
+async function doPublish(): Promise<boolean> {
+  if (!wf.value) return false;
+  if (dirty.value && !(await save(true))) return false;
   try {
     const res = await api<{ version: WorkflowVersion; issuedWebhooks: IssuedWebhook[]; warnings: ValidationIssue[] }>(`/workflows/${wf.value.workflowId}/publish`, { method: 'POST' });
     wf.value.publishedVersion = res.version.versionNumber;
@@ -573,10 +626,12 @@ async function publish() {
     toast(`Published version ${res.version.versionNumber}`, 'success');
     if (res.issuedWebhooks.length) issued.value = res.issuedWebhooks;
     loadWebhooks();
+    return true;
   } catch (err: any) {
     if (err?.details) applyIssues(err.details);
     showIssues.value = true;
     toastError(err);
+    return false;
   }
 }
 
@@ -868,6 +923,7 @@ const copy = (text: string) => navigator.clipboard.writeText(text).then(() => to
             </button>
           </div>
         </div>
+        <button v-if="hasStaffSettings" class="btn-ghost h-8" title="Change this workflow's settings (days, copies…) as a simple form" @click="openStaffSettings"><SlidersHorizontal class="size-4" /><span class="hidden lg:inline">Settings page</span></button>
         <button v-if="canEdit" class="btn-ghost btn-icon" title="Workflow settings" @click="openSettings"><Settings2 class="size-4" /></button>
         <button class="btn-ghost btn-icon" title="Export as .json (saves first)" @click="exportFile"><Download class="size-4" /></button>
         <button class="btn-ghost h-8" title="Versions" @click="openVersions"><History class="size-4" /><span class="hidden lg:inline">Versions</span></button>
@@ -1041,6 +1097,23 @@ const copy = (text: string) => navigator.clipboard.writeText(text).then(() => to
       </template>
     </Modal>
 
+    <PublishChecklist
+      v-if="showChecklist && wf"
+      :workflow-id="wf.workflowId"
+      :definition="toDefinition()"
+      :issues="issues"
+      :published-version="wf.publishedVersion"
+      :active="wf.status === 'active'"
+      :testing="running"
+      :has-settings-step="hasStaffSettings"
+      :busy="publishing || saving"
+      @close="showChecklist = false"
+      @select="showStep"
+      @fill="fillConnections"
+      @test="testFromChecklist"
+      @publish="publishFromChecklist"
+    />
+
     <!-- Workflow settings -->
     <Modal v-if="showSettings" title="Workflow settings" @close="showSettings = false">
       <div class="space-y-4">
@@ -1054,6 +1127,11 @@ const copy = (text: string) => navigator.clipboard.writeText(text).then(() => to
           <div><label class="label">Max attempts</label><input v-model="settingsForm.maxAttempts" type="number" min="1" max="10" class="input" /></div>
           <div><label class="label">First delay (ms)</label><input v-model="settingsForm.backoffMs" type="number" min="0" class="input" /></div>
           <p class="col-span-2 text-[11px] text-subtle">Applies to nodes that are safe to repeat (HTTP Request, Firebase Read/Update/Delete, Gmail Read). A node’s own retry setting wins. Emails and creates are never retried automatically.</p>
+        </div>
+        <div>
+          <label class="label" for="wb-reminders">Reminders before publishing</label>
+          <textarea id="wb-reminders" v-model="settingsForm.reminders" class="textarea" rows="3" placeholder="e.g. The old workflow is switched off" />
+          <p class="text-[11px] text-subtle mt-1">One per line. Whoever publishes must tick each one first. Up to 10.</p>
         </div>
       </div>
       <template #footer>

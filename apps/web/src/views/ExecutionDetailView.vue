@@ -116,7 +116,7 @@ onBeforeUnmount(() => stop?.());
 
 <template>
   <div class="p-4 sm:p-6 lg:p-8 max-w-[1280px] mx-auto">
-    <button class="btn-ghost -ml-2 mb-3" @click="router.push('/executions')"><ArrowLeft class="size-4" />Run history</button>
+    <button class="btn-ghost -ml-2 mb-3" @click="router.push('/executions')"><ArrowLeft class="size-4" />Executions</button>
     <p v-if="error" class="card p-4 text-bad text-[13px]">{{ error }}</p>
 
     <template v-if="exec">

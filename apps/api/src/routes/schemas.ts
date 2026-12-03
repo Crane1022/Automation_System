@@ -43,6 +43,7 @@ export const definitionSchema = z.object({
         )
         .max(100)
         .optional(),
+      publishReminders: z.array(z.string().trim().min(1).max(300)).max(10).optional(),
     })
     .default({}),
 });
@@ -73,6 +74,8 @@ export const runSchema = z.object({
   payload: z.unknown().optional(),
   /** Safe test mode (draft runs only): emails go to the person testing, writes and sends are skipped. */
   safeTest: z.boolean().optional(),
+  /** Preview (draft runs only): send nothing at all, not even to the person testing; list the emails that would go out. */
+  preview: z.boolean().optional(),
 });
 
 export const folderSchema = z.object({

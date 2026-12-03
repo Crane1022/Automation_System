@@ -53,7 +53,7 @@ export interface Execution {
   /** Started by “Run another workflow”: the run that called it. */
   parentExecutionId?: string | null;
   /** Safe test run: emails went to this person, and writes / sends were skipped. */
-  safeTest?: { emailTo: string } | null;
+  safeTest?: { emailTo: string; dryRun?: boolean } | null;
 }
 
 export interface StepError {

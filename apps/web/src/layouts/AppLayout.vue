@@ -45,7 +45,7 @@ const groups = computed<NavGroup[]>(() =>
       label: 'Automation',
       items: [
         { to: '/workflows', label: 'Workflows', icon: Workflow },
-        { to: '/executions', label: 'Run history', icon: Activity },
+        { to: '/executions', label: 'Executions', icon: Activity },
         { to: '/schedules', label: 'Schedules', icon: CalendarClock },
         { to: '/templates', label: 'Templates', icon: LayoutTemplate },
       ],

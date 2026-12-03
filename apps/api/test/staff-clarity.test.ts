@@ -238,3 +238,46 @@ describe('schedules in plain words', () => {
     expect(describeSchedule({ mode: 'cron', cron: '*/5 * * * *' })).toBe('Cron “*/5 * * * *”');
   });
 });
+
+describe('Phase 2: Settings step and "Preview today\'s emails"', () => {
+  it('a preview run sends nothing (even with Gmail signed out), uses the settings and says what would go out', async () => {
+    const def: WorkflowDefinition = {
+      schemaVersion: 1,
+      nodes: [
+        n('m', 'trigger.manual'),
+        n('s', 'data.settings', { settings: [{ key: 'copyTo', label: 'Copy to', kind: 'emails', value: 'ops@example.com; ops@example.com, cs@example.com' }, { key: 'days', kind: 'numbers', value: '7, 3, 1' }] }),
+        // cred_gmail is signed out (status error), see the test above
+        n('g', 'comm.gmailSend', { to: 'guest@example.com', cc: '{{ $json.settings.copyTo }}', subject: 'Hello', body: 'b', why: 'Rent due in {{ $json.settings.days[0] }} days' }, { credentialId: 'cred_gmail' }),
+      ],
+      connections: [
+        { id: 'c1', source: 'm', sourceHandle: 'main', target: 's', targetHandle: 'main' },
+        { id: 'c2', source: 's', sourceHandle: 'main', target: 'g', targetHandle: 'main' },
+      ],
+    };
+    const id = (await request(app).post('/api/workflows').set(as).send({ name: 'Preview me' })).body.workflowId;
+    expect((await request(app).put(`/api/workflows/${id}/draft`).set(as).send({ definition: def })).status).toBe(200);
+    const run = await request(app).post(`/api/workflows/${id}/run`).set(as).send({ mode: 'draft', preview: true });
+    expect(run.status).toBe(202);
+    let e: any;
+    for (let i = 0; i < 50; i++) {
+      e = (await request(app).get(`/api/executions/${run.body.executionId}`).set(as)).body;
+      if (e.status === 'success' || e.status === 'failed') break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(e.errorSummary).toBeNull();
+    expect(e.status).toBe('success');
+    expect(e.safeTest).toMatchObject({ dryRun: true });
+    expect(e.summary).toBe('Preview: 1 email would go out. Nothing was sent and nothing was changed.');
+    const g = e.steps.find((s: any) => s.nodeId === 'g');
+    expect(g.outputData.preview[0]).toMatchObject({ to: 'guest@example.com', cc: 'ops@example.com, cs@example.com', notSent: true, why: 'Rent due in 7 days' });
+  });
+
+  it('a preview of the live version is refused (it would send for real)', async () => {
+    const id = (await request(app).post('/api/workflows').set(as).send({ name: 'No live preview' })).body.workflowId;
+    await request(app).put(`/api/workflows/${id}/draft`).set(as).send({ definition: { schemaVersion: 1, nodes: [n('m', 'trigger.manual')], connections: [] } });
+    await request(app).post(`/api/workflows/${id}/publish`).set(as);
+    const run = await request(app).post(`/api/workflows/${id}/run`).set(as).send({ mode: 'published', preview: true });
+    expect(run.status).toBe(400);
+    expect((await repos.executions.list({ workflowId: id }, 5)).items).toHaveLength(0);
+  });
+});

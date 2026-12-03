@@ -12,6 +12,7 @@ export * from './nodes/triggers.js';
 export * from './nodes/code.js';
 export * from './nodes/firebase.js';
 export * from './nodes/gmail.js';
+export * from './nodes/settings.js';
 export * from './nodes/unsupported.js';
 export * from './nodes/sheets.js';
 export * from './nodes/ai.js';

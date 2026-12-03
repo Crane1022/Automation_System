@@ -23,7 +23,7 @@ export const codeNode = defineNode({
     outputs: [{ id: 'main' }],
     fields: [
       { key: 'code', label: 'JavaScript', type: 'code', required: true, default: CODE_DEFAULT },
-      { key: 'timeoutMs', label: 'Time limit (ms)', type: 'number', default: 5000, help: 'Maximum 30 000 ms.' },
+      { key: 'timeoutMs', label: 'Time limit (ms)', type: 'number', default: 5000, advanced: true, help: 'Maximum 30 000 ms.' },
     ],
     inputSchema: { description: 'Any items. Your code receives `items` — an array of plain objects.' },
     outputSchema: { description: 'Whatever list of objects your code returns.' },

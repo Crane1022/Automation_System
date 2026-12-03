@@ -89,20 +89,31 @@ export const gmailSend = defineNode({
         label: 'Format',
         type: 'select',
         default: 'text',
+        advanced: true,
         options: [
           { label: 'Plain text', value: 'text' },
           { label: 'HTML', value: 'html' },
         ],
       },
       { key: 'body', label: 'Message', type: 'text', required: true, expressions: true },
-      { key: 'replyTo', label: 'Reply-To', type: 'string', expressions: true },
+      { key: 'replyTo', label: 'Reply-To', type: 'string', expressions: true, advanced: true },
       { key: 'fromName', label: 'Sender name (optional)', type: 'string', expressions: true, placeholder: 'Widebed', help: 'The name people see, e.g. “Widebed”. The address is the connected Google account.' },
       {
         key: 'keepItem',
         label: 'Pass the item on after sending',
         type: 'boolean',
         default: false,
+        advanced: true,
         help: 'On: the next step gets the same item (all its fields) plus messageId. Use it to mark a record as “Sent” only after the email went out.',
+      },
+      {
+        key: 'why',
+        label: 'Why this email goes out (shown in previews)',
+        type: 'string',
+        expressions: true,
+        advanced: true,
+        placeholder: 'Rent due {{ $json.renewalDisplay }}',
+        help: 'Optional. Shown next to the email on “Preview today’s emails” and in the run’s Preview tab. Never sent.',
       },
     ],
     inputSchema: { description: 'Any items. One email is sent per item.' },
@@ -126,9 +137,12 @@ export const gmailSend = defineNode({
     replyTo: z.string().optional(),
     fromName: z.string().optional(),
     keepItem: z.boolean().default(false),
+    why: z.string().optional(),
   }),
   async execute(ctx) {
-    const { accessToken, email } = await token(ctx);
+    // Preview (send nothing): Gmail is not contacted at all, so a signed-out account does not stop the preview.
+    const dryRun = !!ctx.services.safeTest?.dryRun;
+    const { accessToken, email } = dryRun ? { accessToken: '', email: null as string | null } : await token(ctx);
     const out: Item[] = [];
     const sent: Item[] = [];
     for (let i = 0; i < ctx.items.length; i++) {
@@ -138,7 +152,7 @@ export const gmailSend = defineNode({
       // Safe test mode: the email goes to the person testing, never to the guest.
       const safe = ctx.services.safeTest;
       const to = safe ? safe.emailTo : realTo;
-      if (safe) {
+      if (safe && !dryRun) {
         const was = [realTo, c.cc && `cc ${clean(c.cc, 'Cc')}`, c.bcc && `bcc ${clean(c.bcc, 'Bcc')}`].filter(Boolean).join(', ');
         c.cc = '';
         c.bcc = '';
@@ -155,11 +169,20 @@ export const gmailSend = defineNode({
         body: String(c.body ?? ''),
         html: c.format === 'html',
       });
+      const why = String(c.why ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+      if (dryRun) {
+        const bodyText = maskSecretValues(String(c.body ?? ''), ctx.items[i]!.json);
+        sent.push({ json: { from: name || email || '', to: realTo, meantFor: realTo, notSent: true, cc: clean(c.cc, 'Cc'), bcc: clean(c.bcc, 'Bcc'), ...(why ? { why } : {}),
+          subject: maskSecretValues(clean(c.subject, 'Subject'), ctx.items[i]!.json), html: c.format === 'html', body: bodyText.length > 20000 ? `${bodyText.slice(0, 20000)}…` : bodyText } });
+        const note = { preview: `Not sent (preview): email to ${realTo}` };
+        out.push({ json: c.keepItem ? { ...ctx.items[i]!.json, ...note } : { to: realTo, ...note } });
+        continue;
+      }
       const res = await gmail(ctx, accessToken, 'POST', '/messages/send', { raw: Buffer.from(mime, 'utf8').toString('base64url') });
       // “preview” (1 Dec 2026): the email as sent, for the execution page's Preview tab. No line can be joined to it.
       // Passcodes and other secret-looking values of the item are hidden, as in the rest of the run log.
       const bodyText = maskSecretValues(String(c.body ?? ''), ctx.items[i]!.json);
-      sent.push({ json: { from: name ? `${name} <${email ?? ''}>` : email ?? '', to, ...(safe ? { meantFor: realTo } : {}), cc: clean(c.cc, 'Cc'), bcc: clean(c.bcc, 'Bcc'),
+      sent.push({ json: { from: name ? `${name} <${email ?? ''}>` : email ?? '', to, ...(safe ? { meantFor: realTo } : {}), cc: clean(c.cc, 'Cc'), bcc: clean(c.bcc, 'Bcc'), ...(why ? { why } : {}),
         subject: maskSecretValues(clean(c.subject, 'Subject'), ctx.items[i]!.json), html: c.format === 'html', body: bodyText.length > 20000 ? `${bodyText.slice(0, 20000)}…` : bodyText } });
       const test = safe ? { safeTest: `Sent to ${to} instead of ${realTo}` } : {};
       out.push({ json: c.keepItem ? { ...ctx.items[i]!.json, messageId: res.id, threadId: res.threadId, sentTo: to, ...test } : { messageId: res.id, threadId: res.threadId, to, ...test } });

@@ -84,6 +84,8 @@ export interface WorkflowSettings {
   defaultRetry?: RetryPolicy;
   /** Sticky notes on the canvas (kept with the draft and every published version). */
   stickyNotes?: StickyNote[];
+  /** Things to confirm before publishing (shown as tick boxes in the publish checklist). */
+  publishReminders?: string[];
 }
 
 export interface WorkflowDefinition {
@@ -114,6 +116,8 @@ export interface Workflow {
   publishedVersionId: string | null;
   createdAt: string;
   updatedAt: string;
+  /** When the draft's steps or settings last changed (not renames, sharing or on/off). Older workflows have none: use updatedAt. */
+  draftUpdatedAt?: string;
   publishedAt: string | null;
   /** Event names the published version listens to (HTTP Event Trigger). Kept for fast lookup. */
   eventTriggers?: string[];

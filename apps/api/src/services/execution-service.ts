@@ -8,7 +8,7 @@ import type {
   Workflow,
   WorkflowDefinition,
 } from '@widebed/shared';
-import { MAX_SUBWORKFLOW_DEPTH, TERMINAL_STATUSES, WORKFLOW_FAILED_EVENT, WORKFLOW_SCHEMA_VERSION, customStepVisible, redactSecrets, searchTokensOf, summarizeRun } from '@widebed/shared';
+import { MAX_SUBWORKFLOW_DEPTH, TERMINAL_STATUSES, WORKFLOW_FAILED_EVENT, WORKFLOW_SCHEMA_VERSION, customStepVisible, redactSecrets, searchTokensOf, summarizeRun, explainError } from '@widebed/shared';
 import type { RunSummaryStep } from '@widebed/shared';
 import type { RunResult } from '@widebed/engine';
 import { readFileContent } from './text-extract.js';
@@ -35,7 +35,7 @@ export interface StartExecutionInput {
   untilNodeId?: string;
   retryOf?: string | null;
   /** Draft runs (and the workflows they call): send emails to this address and skip writes and sends. */
-  safeTest?: { emailTo: string } | null;
+  safeTest?: { emailTo: string; dryRun?: boolean } | null;
   /** “Run another workflow”: the calling run, and how deep this one is. */
   parentExecutionId?: string | null;
   depth?: number;
@@ -149,7 +149,7 @@ export class ExecutionService {
       triggerNodeId,
       definitionJson,
       untilNodeId: input.untilNodeId ?? null,
-      safeTest: input.safeTest ? { emailTo: input.safeTest.emailTo } : null,
+      safeTest: input.safeTest ? { emailTo: input.safeTest.emailTo, ...(input.safeTest.dryRun ? { dryRun: true } : {}) } : null,
       parentExecutionId: input.parentExecutionId ?? null,
       depth: input.depth ?? 0,
       ...(input.resumedFrom ? { resumedFrom: input.resumedFrom, reuseJson: input.reuseJson ?? null } : {}),
@@ -568,7 +568,9 @@ export class ExecutionService {
 
       const failedStep = result.steps.find((s) => s.nodeId === result.failedNodeId);
       const plain = (status: 'success' | 'failed' | 'cancelled', errorSummary: string | null) =>
-        summarizeRun({ status, errorSummary, steps: summaryStepsOf(result), failedStepName: failedStep?.nodeName ?? null });
+        exec.safeTest?.dryRun
+          ? previewSummary(status, result, failedStep?.nodeName ?? null, errorSummary)
+          : summarizeRun({ status, errorSummary, steps: summaryStepsOf(result), failedStepName: failedStep?.nodeName ?? null });
       if (result.status === 'cancelled' && timedOut) {
         const msg = `Execution timed out after ${effectiveTimeout} ms`;
         await this.finalize(executionId, 'failed', msg, startedAt, stepCount, plain('failed', msg));
@@ -588,6 +590,15 @@ export class ExecutionService {
       this.controllers.delete(executionId);
     }
   }
+}
+
+/** “Preview (send nothing)” runs: how many emails would have gone out. Nothing was sent or written. */
+export function previewSummary(status: 'success' | 'failed' | 'cancelled', result: RunResult, failedStepName: string | null, errorSummary: string | null): string {
+  const emails = result.steps.filter((s) => s.nodeType === 'comm.gmailSend').reduce((n, s) => n + (result.outputs[s.nodeId]?.preview?.length ?? 0), 0);
+  const would = emails ? `${emails} email${emails === 1 ? '' : 's'} would go out` : 'No email would go out';
+  if (status === 'success') return `Preview: ${would}. Nothing was sent and nothing was changed.`;
+  if (status === 'cancelled') return 'Preview cancelled. Nothing was sent and nothing was changed.';
+  return `Preview stopped at “${failedStepName ?? 'a step'}”: ${explainError(errorSummary).title.toLowerCase()}. Nothing was sent and nothing was changed.`;
 }
 
 /**

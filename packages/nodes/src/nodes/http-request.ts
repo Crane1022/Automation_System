@@ -67,7 +67,7 @@ export const httpRequest = defineNode({
         help: 'Sent as a JSON object. Quotes and new lines inside values are handled for you.',
       },
       { key: 'body', label: 'Body content', type: 'code', expressions: true, showIf: { key: 'bodyType', equals: ['json', 'text'] }, default: '' },
-      { key: 'timeoutMs', label: 'Timeout (ms)', type: 'number', default: 15000 },
+      { key: 'timeoutMs', label: 'Timeout (ms)', type: 'number', default: 15000, advanced: true },
       { key: 'failOnHttpError', label: 'Fail on 4xx / 5xx responses', type: 'boolean', default: true },
     ],
     inputSchema: { description: 'Any items. One request is sent per incoming item.' },

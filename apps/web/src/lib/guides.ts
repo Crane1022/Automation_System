@@ -27,6 +27,7 @@ export interface Guide {
 export type GuideKey =
   | 'overview'
   | 'workflows'
+  | 'workflowSettings'
   | 'editor'
   | 'executions'
   | 'executionDetail'
@@ -283,20 +284,20 @@ export const GUIDES: Record<GuideKey, Guide> = {
   },
 
   executions: {
-    title: 'Run history',
-    summary: 'Every time a workflow ran, with what it did in one sentence.',
+    title: 'Executions',
+    summary: 'Every time a workflow runs, it is listed here with its result.',
     sections: [
       {
         title: 'Read the list',
         steps: [
-          'Each row: when it ran, who or what started it, the workflow, and what it did (“Sent 11 emails”).',
-          'Done: it worked. Stopped, needs you: it stopped with a problem. Test passed / Test failed: a test from the editor.',
-          'Click a row to see why it stopped and what to do.',
+          'Status: Success (worked), Failed (stopped with an error), Running, Waiting, Cancelled.',
+          'Trigger: what started it — Manual, Schedule, Webhook or Event.',
+          '“test” means it was a Test run of a draft.',
         ],
       },
       {
         title: 'Find a run',
-        steps: ['Use the buttons at the top: Needs attention, Today, Last 7 days, Tests only.', '“More filters” has workflow, result, started by and dates.', 'Example: Needs attention shows only real runs that stopped with a problem.'],
+        steps: ['Use the filters for workflow, status and trigger.', 'Example: Workflow = “Tenant Reminder”, Status = Failed shows only the failures of that workflow.', 'Click a row to see every step.'],
       },
       {
         title: 'Search inside runs',
@@ -394,6 +395,31 @@ export const GUIDES: Record<GuideKey, Guide> = {
       {
         title: 'Test, update and remove',
         steps: ['Test: checks the connection still works.', 'Access (Firebase): change the allowed collections or read-only.', 'New key (event source): replaces a lost or leaked key.', 'Department: leave empty so every department can use it, or limit it to one.'],
+      },
+    ],
+  },
+
+  workflowSettings: {
+    title: 'Workflow settings',
+    summary: 'Change what a workflow does without touching its steps: switch emails on or off, change the number of days, and keep one list of who gets copies.',
+    sections: [
+      {
+        title: 'Change a setting',
+        steps: [
+          'Switch an email on or off, change a number of days, or add and remove email addresses.',
+          'Press Save. Your change is kept but the live workflow still uses the old settings.',
+          'Press Save and publish. From the next run, the live workflow uses the new settings.',
+        ],
+        example: { title: 'Examples (Tenant Reminder)', lines: ['Rent reminder also 3 days before: change the days to 7, 3, 1', 'Stop the thank-you email: switch “Thank you” off', 'A new manager should get copies: add their email under “Copy (CC) every email to”'] },
+      },
+      {
+        title: 'Preview today’s emails',
+        steps: [
+          'Shows who would get which email today, and why, with the settings on the screen.',
+          'Nothing is sent, not even to you, and nothing in the PMS changes.',
+          'It reads today’s bookings from the PMS, so it needs the PMS connection to work. Gmail may be signed out: the preview still works.',
+        ],
+        tip: 'Preview before you publish a change, to check that the right people get the right emails.',
       },
     ],
   },
@@ -884,6 +910,7 @@ export const GUIDES: Record<GuideKey, Guide> = {
 export function guideForPath(path: string): GuideKey | null {
   if (path === '/') return 'overview';
   if (/^\/workflows\/[^/]+\/edit/.test(path)) return 'editor';
+  if (/^\/workflows\/[^/]+\/settings/.test(path)) return 'workflowSettings';
   if (path.startsWith('/workflows')) return 'workflows';
   if (/^\/executions\/[^/]+/.test(path)) return 'executionDetail';
   if (path.startsWith('/executions')) return 'executions';

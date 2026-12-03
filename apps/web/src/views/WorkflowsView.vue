@@ -3,7 +3,7 @@ import Skeleton from '@/components/ui/Skeleton.vue';
 import PageHeader from '@/components/ui/PageHeader.vue';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import { Copy, Download, Folder, FolderPlus, Inbox, Layers, LayoutTemplate, MoreHorizontal, Pencil, Plus, Power, Search, Share2, Trash2, Upload, Users as UsersIcon, Workflow as WorkflowIcon } from '@lucide/vue';
+import { Copy, Download, Folder, FolderPlus, Inbox, Layers, LayoutTemplate, MoreHorizontal, Pencil, Plus, Power, Search, Share2, SlidersHorizontal, Trash2, Upload, Users as UsersIcon, Workflow as WorkflowIcon } from '@lucide/vue';
 import ImportWorkflowModal from '@/components/ImportWorkflowModal.vue';
 import ShareWorkflowModal from '@/components/ShareWorkflowModal.vue';
 import { downloadJson, fileSlug } from '@/lib/download';
@@ -294,6 +294,7 @@ const typeInfo = (type: string) => nodeTypes.get(type);
                 <button class="btn-ghost btn-icon" aria-label="Actions" @click="menuFor = menuFor === w.workflowId ? null : w.workflowId"><MoreHorizontal class="size-4" /></button>
                 <div v-if="menuFor === w.workflowId" class="animate-menu absolute right-0 top-9 z-20 card shadow-[var(--shadow-pop)] w-48 py-1 text-[13px]">
                   <button class="w-full flex items-center gap-2 px-3 h-8 hover:bg-surface-2" @click="router.push(`/workflows/${w.workflowId}/edit`)"><Pencil class="size-4 text-muted" />Open editor</button>
+                  <button v-if="w.nodeTypes.includes('data.settings')" class="w-full flex items-center gap-2 px-3 h-8 hover:bg-surface-2" @click="router.push(`/workflows/${w.workflowId}/settings`)"><SlidersHorizontal class="size-4 text-muted" />Settings (days, copies…)</button>
                   <button v-if="canCreate && (w.ownerId === auth.profile?.uid || isAdmin || auth.can('workflow.manageDepartment'))" class="w-full flex items-center gap-2 px-3 h-8 hover:bg-surface-2" @click="(sharing = w), (menuFor = null)"><Share2 class="size-4 text-muted" />Share…</button>
                   <button v-if="canCreate" class="w-full flex items-center gap-2 px-3 h-8 hover:bg-surface-2" @click="duplicate(w)"><Copy class="size-4 text-muted" />Duplicate</button>
                   <button class="w-full flex items-center gap-2 px-3 h-8 hover:bg-surface-2" @click="exportRow(w)"><Download class="size-4 text-muted" />Export (.json)</button>
