@@ -106,16 +106,18 @@ export const firebaseRead = defineNode({
         key: 'saveAs',
         label: 'Add to each incoming item as (optional)',
         type: 'string',
+        advanced: true,
         placeholder: 'guest',
         help: 'Look up for every item and keep the item: the document goes in this field ({{ $json.guest.email }}). Query mode: Max documents 1 → the first match or null; more → a list (empty when none). The item always continues, so an IF step can check “found or not”. Leave empty to output only the documents.',
       },
       { key: 'where', label: 'Filters', type: 'firestoreFilters', expressions: true, default: [], showIf: { key: 'mode', equals: ['query'] } },
-      { key: 'orderBy', label: 'Order by field', type: 'string', showIf: { key: 'mode', equals: ['query'] } },
+      { key: 'orderBy', label: 'Order by field', type: 'string', advanced: true, showIf: { key: 'mode', equals: ['query'] } },
       {
         key: 'direction',
         label: 'Direction',
         type: 'select',
         default: 'asc',
+        advanced: true,
         showIf: { key: 'mode', equals: ['query'] },
         options: [
           { label: 'Ascending', value: 'asc' },
@@ -281,6 +283,7 @@ export const firebaseUpdate = defineNode({
         label: 'If the document does not exist',
         type: 'select',
         default: 'fail',
+        advanced: true,
         options: [
           { label: 'Fail', value: 'fail' },
           { label: 'Create it (merge)', value: 'merge' },
@@ -331,6 +334,45 @@ export const firebaseDelete = defineNode({
       const path = join(c.collection, String(c.docId));
       await fs.delete(path);
       out.push({ json: { id: String(c.docId), path, deleted: true } });
+    }
+    return { outputs: { main: out } };
+  },
+});
+
+/* ---------------------------------------------------------------- Next number (counter) */
+
+export const firebaseNextNumber = defineNode({
+  descriptor: base(
+    'data.firebaseNextNumber',
+    'Firebase Next Number',
+    'Get the next number from a counter (for example the next lead number LD-0042), safely.',
+    'database',
+    [
+      { ...collectionField, help: 'The collection that holds the counter, for example counters.' },
+      { ...docIdField(true), help: 'The counter document, for example offlineInquiries.' },
+      { key: 'field', label: 'Counter field', type: 'string', default: 'next', advanced: true, help: 'The field that holds the next number to hand out. Leave as “next” for the PMS lead counter.' },
+      { key: 'start', label: 'First number', type: 'number', default: 1, help: 'Used only when the counter does not exist yet.' },
+      { key: 'saveAs', label: 'Add to each item as', type: 'string', default: 'counter', advanced: true, help: 'The number is added as { next: 42 } under this name, e.g. {{ $json.counter.next }}.' },
+    ],
+    true,
+    'Each item with { <saveAs>: { next } } added: the number reserved for that item.',
+    '### Firebase Next Number\nHands out numbers one by one, like a ticket machine. The number is taken and the counter moves up in **one safe step** (a database transaction), so two visitors at the same moment never get the same number.\n\nIn a **safe test** the counter is only read, not moved up.',
+  ),
+  configSchema: z.object({
+    collection: pathSchema,
+    docId: z.string().min(1, 'Document ID is required'),
+    field: z.string().trim().min(1).max(100).regex(/^[A-Za-z0-9_]+$/, 'Use letters, digits and _ only').default('next'),
+    start: z.coerce.number().int().min(0).max(1_000_000_000).default(1),
+    saveAs: z.string().trim().min(1).max(100).default('counter'),
+  }),
+  async execute(ctx) {
+    const fs = await access(ctx);
+    if (!fs.nextNumber) throw new NodeError('This Firebase connection cannot hand out numbers here', { code: 'SERVICE_UNAVAILABLE' });
+    const out: Item[] = [];
+    for (let i = 0; i < ctx.items.length; i++) {
+      const c = ctx.resolve(ctx.config, ctx.items[i], i);
+      const n = await fs.nextNumber(join(c.collection, String(c.docId)), c.field, c.start, { peek: !!ctx.services.safeTest });
+      out.push({ json: { ...(ctx.items[i]?.json ?? {}), [c.saveAs]: { next: n } } });
     }
     return { outputs: { main: out } };
   },

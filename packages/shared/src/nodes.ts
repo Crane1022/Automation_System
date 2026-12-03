@@ -66,6 +66,8 @@ export interface FieldDescriptor {
   credentialProvider?: string;
   /** list fields: the fields of one record. */
   itemFields?: FieldDescriptor[];
+  /** Technical setting: hidden under “Advanced (for IT)” in the step panel. */
+  advanced?: boolean;
 }
 
 /** JSON-Schema-like description used for documentation and validation hints. */

@@ -8,6 +8,7 @@ import PageHeader from '@/components/ui/PageHeader.vue';
 import Modal from '@/components/ui/Modal.vue';
 import NodeIcon from '@/components/ui/NodeIcon.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
+import TemplateSetupWizard from '@/components/TemplateSetupWizard.vue';
 import { api } from '@/lib/api';
 import { toast, toastError } from '@/lib/toast';
 import { useAuthStore } from '@/stores/auth';
@@ -70,6 +71,8 @@ function stepsOf(t: WorkflowTemplate) {
 
 /* ---------- Use a template ---------- */
 const open = ref<WorkflowTemplate | null>(null);
+/** The workflow just made from a template: the guided setup is open for it. */
+const settingUp = ref<string | null>(null);
 const newName = ref('');
 const busy = ref(false);
 function preview(t: WorkflowTemplate) {
@@ -83,9 +86,9 @@ async function useTemplate() {
   try {
     const file = { format: 'widebed-automation/workflow', formatVersion: 1, exportedAt: new Date().toISOString(), workflow: { name: t.name, description: t.description, tags: ['template'], definition: t.definition }, credentials: [] };
     const res = await api<{ workflow: { workflowId: string }; report: { needsCredential: string[] } }>('/workflows/import', { method: 'POST', body: { file, name: newName.value.trim() || t.name, autoConnect: true } });
-    const missing = res.report.needsCredential.length;
-    toast(missing ? `Created! Now fill in the steps marked with a warning (${missing} need a connection).` : 'Created! Fill in the steps marked with a warning, then Test run.', 'success', 7000);
-    router.push(`/workflows/${res.workflow.workflowId}/edit`);
+    toast('Created! Four short steps to set it up.', 'success', 4000);
+    open.value = null;
+    settingUp.value = res.workflow.workflowId;
   } catch (err) {
     toastError(err);
   } finally {
@@ -202,5 +205,7 @@ async function remove(t: WorkflowTemplate) {
         <button v-if="canCreate" class="btn-primary" :disabled="busy" @click="useTemplate"><LayoutTemplate class="size-4" />Use this template</button>
       </template>
     </Modal>
+
+    <TemplateSetupWizard v-if="settingUp" :workflow-id="settingUp" @close="settingUp = null" />
   </div>
 </template>

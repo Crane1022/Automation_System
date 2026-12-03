@@ -7,10 +7,11 @@ type Data = Record<string, any>;
 export function createFakeFirestore() {
   const docs = new Map<string, Data>();
   let auto = 0;
+  let lock: Promise<void> = Promise.resolve();
 
   const snap = (path: string) => {
     const data = docs.get(path);
-    return { id: path.split('/').pop()!, exists: data !== undefined, data: () => (data ? structuredClone(data) : undefined), ref: { path } };
+    return { id: path.split('/').pop()!, exists: data !== undefined, data: () => (data ? structuredClone(data) : undefined), get: (f: string) => data?.[f], ref: { path } };
   };
   const docRef = (path: string) => ({
     id: path.split('/').pop()!,
@@ -56,6 +57,15 @@ export function createFakeFirestore() {
       return [];
     },
     settings() {},
+    /** Runs one at a time, like a real transaction would appear to. */
+    async runTransaction<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+      const run = lock.then(() => fn({
+        get: (ref: { path: string }) => Promise.resolve(snap(ref.path)),
+        set: (ref: { path: string }, d: Data, o?: { merge?: boolean }) => void docs.set(ref.path, o?.merge ? { ...(docs.get(ref.path) ?? {}), ...structuredClone(d) } : structuredClone(d)),
+      }));
+      lock = run.then(() => undefined, () => undefined);
+      return run;
+    },
   };
   return { db: db as any, docs };
 }

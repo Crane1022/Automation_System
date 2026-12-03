@@ -42,6 +42,8 @@ export interface Execution {
   completedAt: string | null;
   duration: number | null;
   errorSummary: string | null;
+  /** One plain-language sentence about what the run did (saved when it ends; older runs have none). */
+  summary?: string | null;
   /** Counts kept on the parent so list pages need no subcollection reads. */
   stepCount: number;
   /** A failed run that can start again from its failed step (the earlier steps' results were kept). */
@@ -51,7 +53,7 @@ export interface Execution {
   /** Started by “Run another workflow”: the run that called it. */
   parentExecutionId?: string | null;
   /** Safe test run: emails went to this person, and writes / sends were skipped. */
-  safeTest?: { emailTo: string } | null;
+  safeTest?: { emailTo: string; dryRun?: boolean } | null;
 }
 
 export interface StepError {

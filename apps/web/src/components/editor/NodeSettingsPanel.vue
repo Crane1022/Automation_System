@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, inject, ref, watch, type ComputedRef } from 'vue';
 import { AlertTriangle, Braces, CalendarClock, Check, ClipboardPaste, Copy, FlaskConical, PackagePlus, RefreshCw, Trash2, Users, X } from '@lucide/vue';
 import { api } from '@/lib/api';
 import type { ExecutionStep, FieldDescriptor } from '@widebed/shared';
 import { useNodeTypesStore } from '@/stores/nodeTypes';
 import { useCredentialsStore } from '@/stores/credentials';
 import { useAuthStore } from '@/stores/auth';
-import { CUSTOM_STEP_BLOCKED_TYPES, CUSTOM_STEP_TYPE, PROVIDER_LABELS, TIMEZONE_OPTIONS, describeSchedule, oncePassed, type CredentialProvider, type ScheduleSettings } from '@widebed/shared';
+import { CUSTOM_STEP_BLOCKED_TYPES, CUSTOM_STEP_TYPE, PROVIDER_LABELS, TIMEZONE_OPTIONS, describeSchedule, oncePassed, splitFields, type CredentialProvider, type DataChip, type ScheduleSettings } from '@widebed/shared';
 import { useCustomStepsStore } from '@/stores/customSteps';
 import Modal from '@/components/ui/Modal.vue';
 import FieldInput from '@/components/fields/FieldInput.vue';
@@ -174,9 +174,57 @@ async function convertN8n() {
 watch(() => props.nodeId, () => (tab.value = props.step ? 'output' : 'params'));
 watch(() => props.step?.stepId, (id) => id && (tab.value = 'output'));
 
-const visibleFields = computed(() =>
+const allVisibleFields = computed(() =>
   (desc.value?.fields ?? []).filter((f: FieldDescriptor) => !f.showIf || f.showIf.equals.includes(props.data.config[f.showIf.key] ?? fieldDefault(f.showIf.key))),
 );
+
+/* ---------- Everyday / Advanced (for IT) — remembered per person in this browser ---------- */
+const advKey = computed(() => `wb-advanced:${auth.profile?.uid ?? 'me'}`);
+function readAdvanced() {
+  try {
+    return localStorage.getItem(advKey.value) === 'on';
+  } catch {
+    return false;
+  }
+}
+const showAdvanced = ref(readAdvanced());
+watch(advKey, () => (showAdvanced.value = readAdvanced()));
+function setAdvanced(on: boolean) {
+  showAdvanced.value = on;
+  try {
+    localStorage.setItem(advKey.value, on ? 'on' : 'off');
+  } catch {
+    /* private mode: remembered until the page reloads */
+  }
+}
+watch(showAdvanced, (on) => !on && tab.value === 'json' && (tab.value = 'params'));
+const split = computed(() => splitFields(allVisibleFields.value, props.data.config ?? {}, showAdvanced.value));
+const visibleFields = computed(() => split.value.shown);
+/** Hidden advanced settings that are not at their normal value — never hidden silently. */
+const changedAdvanced = computed(() => {
+  if (showAdvanced.value) return [] as string[];
+  const out = split.value.changedHidden.map((f) => f.label);
+  if (desc.value && !desc.value.isTrigger && (props.data.onError ?? 'stop') !== 'stop') out.push('If this step fails');
+  if (props.data.retry) out.push('Retry on failure');
+  return out;
+});
+const tabs = computed(() => (showAdvanced.value ? (['params', 'json', 'output', 'docs'] as const) : (['params', 'output', 'docs'] as const)));
+
+/* ---------- Insert buttons: what this step received in the last run ---------- */
+const editorCtx = inject<{ workflowId: ComputedRef<string> } | null>('wbFormula', null);
+const chips = ref<DataChip[]>([]);
+async function loadChips() {
+  chips.value = [];
+  if (!editorCtx || props.readonly) return;
+  const nodeId = props.nodeId;
+  try {
+    const r = await api<{ fields: DataChip[] }>(`/workflows/${editorCtx.workflowId.value}/available-fields`, { query: { nodeId }, quiet: true });
+    if (props.nodeId === nodeId) chips.value = r.fields;
+  } catch {
+    /* no insert buttons */
+  }
+}
+watch(() => [props.nodeId, props.step?.stepId] as const, loadChips, { immediate: true });
 function fieldDefault(key: string) {
   return desc.value?.fields.find((f) => f.key === key)?.default;
 }
@@ -253,9 +301,24 @@ const docsHtml = computed(() => {
     </header>
 
     <div class="flex border-b border-line px-3 gap-4 text-[13px]">
-      <button v-for="t in (['params', 'json', 'output', 'docs'] as const)" :key="t" class="h-9 border-b-2 -mb-px inline-flex items-center gap-1" :class="tab === t ? 'border-brand text-ink font-medium' : 'border-transparent text-muted hover:text-ink'" @click="tab = t">
-        <Braces v-if="t === 'json'" class="size-3.5" />{{ t === 'params' ? 'Parameters' : t === 'json' ? 'JSON' : t === 'output' ? 'Last run' : 'Docs' }}
+      <button v-for="t in tabs" :key="t" class="h-9 border-b-2 -mb-px inline-flex items-center gap-1" :class="tab === t ? 'border-brand text-ink font-medium' : 'border-transparent text-muted hover:text-ink'" @click="tab = t">
+        <Braces v-if="t === 'json'" class="size-3.5" />{{ t === 'params' ? 'Settings' : t === 'json' ? 'JSON' : t === 'output' ? 'Last run' : 'Docs' }}
       </button>
+      <label class="ml-auto self-center inline-flex items-center gap-1.5 text-[11.5px] text-muted cursor-pointer select-none" title="Show technical settings and the JSON tab">
+        <button
+          type="button"
+          role="switch"
+          :aria-checked="showAdvanced"
+          aria-label="Advanced (for IT)"
+          class="relative w-7 h-4 rounded-full transition-colors"
+          :class="showAdvanced ? 'bg-brand' : 'bg-line-strong'"
+          data-no-loading
+          @click="setAdvanced(!showAdvanced)"
+        >
+          <span class="absolute top-0.5 size-3 rounded-full bg-white shadow transition-all" :class="showAdvanced ? 'left-[14px]' : 'left-0.5'" />
+        </button>
+        Advanced (for IT)
+      </label>
     </div>
 
     <div class="flex-1 overflow-y-auto p-3">
@@ -351,8 +414,16 @@ const docsHtml = computed(() => {
           <p v-if="teamStep && !teamFields.length" class="text-[13px] text-muted">Nothing to fill in — this step is ready to use.</p>
         </template>
         <template v-else>
-          <FieldInput v-for="f in visibleFields" :key="f.key" :field="f" :model-value="data.config[f.key]" :readonly="readonly || codeLocked" @update:model-value="setField(f.key, $event)" />
-          <p v-if="!visibleFields.length" class="text-[13px] text-muted">This node has no parameters.</p>
+          <FieldInput v-for="f in visibleFields" :key="f.key" :field="f" :model-value="data.config[f.key]" :readonly="readonly || codeLocked" :everyday="!showAdvanced" :chips="chips" @update:model-value="setField(f.key, $event)" />
+          <p v-if="!visibleFields.length && !split.hiddenCount" class="text-[13px] text-muted">This step has nothing to fill in.</p>
+          <div v-if="changedAdvanced.length" class="rounded-md border border-warn/40 bg-warn-soft text-warn text-[12px] p-2.5 flex items-start gap-1.5">
+            <AlertTriangle class="size-3.5 shrink-0 mt-0.5" />
+            <span>
+              {{ changedAdvanced.length === 1 ? '1 advanced setting is changed' : `${changedAdvanced.length} advanced settings are changed` }}: {{ changedAdvanced.join(', ') }}.
+              <button class="underline" @click="setAdvanced(true)">Show them</button>
+            </span>
+          </div>
+          <p v-else-if="split.hiddenCount" class="text-[12px] text-subtle">{{ split.hiddenCount }} more {{ split.hiddenCount === 1 ? 'setting is' : 'settings are' }} under <button class="underline" @click="setAdvanced(true)">Advanced (for IT)</button>. They are at their normal values.</p>
         </template>
 
         <!-- Plain-English summary of the schedule -->
@@ -369,7 +440,7 @@ const docsHtml = computed(() => {
           </div>
         </div>
 
-        <fieldset v-if="desc && !desc.isTrigger" class="border-t border-line pt-3 space-y-1.5">
+        <fieldset v-if="desc && !desc.isTrigger && showAdvanced" class="border-t border-line pt-3 space-y-1.5">
           <legend class="text-[12px] font-medium text-muted mb-1.5">If this step fails</legend>
           <label v-for="o in onErrorOptions" :key="o.value" class="flex items-start gap-2.5 p-2 rounded-md border text-[13px] cursor-pointer" :class="(data.onError ?? 'stop') === o.value ? 'border-brand bg-brand-soft/40' : 'border-line'">
             <input type="radio" class="mt-0.5 accent-[var(--wb-brand)]" name="wb-on-error" :value="o.value" :checked="(data.onError ?? 'stop') === o.value" :disabled="readonly" @change="emit('update', { onError: o.value === 'stop' ? undefined : o.value })" />
@@ -388,7 +459,7 @@ const docsHtml = computed(() => {
               <input type="checkbox" class="accent-[var(--wb-brand)]" :checked="data.disabled" :disabled="readonly" @change="emit('update', { disabled: ($event.target as HTMLInputElement).checked })" />
               Disable node (pass items through unchanged)
             </label>
-            <template v-if="desc?.retryable && !desc.isTrigger">
+            <template v-if="desc?.retryable && !desc.isTrigger && showAdvanced">
               <label class="flex items-center gap-2 text-[13px]">
                 <input type="checkbox" class="accent-[var(--wb-brand)]" :checked="retryEnabled" :disabled="readonly" @change="emit('update', { retry: ($event.target as HTMLInputElement).checked ? { maxAttempts: 3, backoffMs: 1000 } : undefined })" />
                 Retry on failure

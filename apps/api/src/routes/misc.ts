@@ -12,6 +12,7 @@ import { SystemService, validTimeZone } from '../services/system-service.js';
 import { exportWorkflow } from '../services/workflow-transfer.js';
 import { BACKUP_FORMAT, type PersonSummary } from '@widebed/shared';
 import { scopeFilter } from './executions.js';
+import { buildAttention, findMissedRuns, timerStatus } from '../services/attention.js';
 import { canViewWorkflow } from '@widebed/shared';
 import { nextRun, scheduleNodes } from '../services/scheduler.js';
 
@@ -177,6 +178,11 @@ export function dashboardRouter(ctx: AppContext) {
       recent: recent.items,
     });
   }));
+  /** GET /api/dashboard/attention — what needs attention, the timer, missed runs and what's coming up (plain words). */
+  r.get('/attention', ah(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await buildAttention(ctx, req.user!));
+  }));
   /** GET /api/dashboard/daily?days=14&tz=Asia/Kuala_Lumpur — runs per day for the Overview chart. */
   r.get('/daily', ah(async (req, res) => {
     const q = dailyQuerySchema.parse(req.query);
@@ -302,7 +308,17 @@ export function schedulesRouter(ctx: AppContext) {
       }
     }
     items.sort((a, b) => (a.nextRunAt ?? '9999').localeCompare(b.nextRunAt ?? '9999'));
-    res.json({ items, mode: ctx.scheduler.mode });
+    // Last real run of each scheduled workflow, the timer's health and runs that never started.
+    const lastRuns: Record<string, { executionId: string; status: string; createdAt: string; summary: string | null }> = {};
+    const seesRuns = (department: string | null) => hasPermission(user, 'execution.viewAll') || (hasPermission(user, 'execution.viewDepartment') && !!user.department && department === user.department);
+    for (const wfId of new Set(items.filter((i) => seesRuns(i.department)).map((i) => i.workflowId))) {
+      // The newest runs of this workflow (an index that already exists), then the newest scheduled one.
+      const page = await ctx.repos.executions.list({ workflowId: wfId }, 20);
+      const e = page.items.find((x) => x.triggerType === 'schedule');
+      if (e) lastRuns[wfId] = { executionId: e.executionId, status: e.status, createdAt: e.createdAt, summary: e.summary ?? null };
+    }
+    const visible = (await ctx.repos.workflows.listActive(1000)).filter((wf) => canViewWorkflow(user, wf));
+    res.json({ items, mode: ctx.scheduler.mode, timer: await timerStatus(ctx), missed: await findMissedRuns(ctx, visible), lastRuns });
   }));
   return r;
 }

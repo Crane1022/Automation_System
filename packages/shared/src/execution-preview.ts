@@ -38,6 +38,10 @@ export interface PreviewEmail {
   to: string;
   /** Safe test: who it would have gone to. */
   meantFor?: string;
+  /** Preview (send nothing): written down only, not sent. */
+  notSent?: boolean;
+  /** The email step's “Why this email goes out” note. */
+  why?: string;
   cc: string;
   bcc: string;
   subject: string;
@@ -182,7 +186,7 @@ function describe(s: ExecutionStep): string {
       const mails = outs?.preview ?? [];
       if (!mails.length) return n ? `Sent ${plural(n, 'email')}` : 'Sent the email';
       const to = [...new Set(mails.map((m) => str(m.meantFor) || str(m.to)).filter(Boolean))];
-      return `Sent ${plural(mails.length, 'email')} to ${to.slice(0, 3).join(', ')}${to.length > 3 ? ` and ${to.length - 3} more` : ''}`;
+      return `${mails.every((m) => m.notSent === true) ? 'Would send (preview, not sent)' : 'Sent'} ${plural(mails.length, 'email')} to ${to.slice(0, 3).join(', ')}${to.length > 3 ? ` and ${to.length - 3} more` : ''}`;
     }
     case 'comm.gmailRead': return `Read ${plural(n, 'email')}`;
     case 'comm.telegram': return 'Sent a Telegram message';
@@ -196,6 +200,10 @@ function describe(s: ExecutionStep): string {
       return p.isPrivate ? `Saved the private contact details (${p.where})` : `Saved to ${p.where}`;
     }
     case 'data.firebaseDelete': return `Deleted ${plural(n, 'record')}`;
+    case 'data.firebaseNextNumber': {
+      const nums = (outs?.main ?? []).map((i) => Object.values(i.json ?? {}).find((v) => v && typeof v === 'object' && 'next' in (v as object)) as { next?: unknown } | undefined).map((v) => v?.next).filter((v) => v !== undefined);
+      return nums.length === 1 ? `Took number ${String(nums[0])} from the counter` : `Took ${plural(nums.length || n, 'number')} from the counter`;
+    }
     case 'data.editFields': {
       const f = first ? Object.entries(first).filter(([, v]) => typeof v === 'string' && v).slice(-1)[0] : undefined;
       return f ? `Set ${label(f[0])}: ${cut(str(f[1]), 90)}` : 'Set the fields';
@@ -207,7 +215,7 @@ function describe(s: ExecutionStep): string {
   }
 }
 
-export function buildRunPreview(exec: Pick<Execution, 'status' | 'duration' | 'errorSummary'>, steps: ExecutionStep[]): RunPreview {
+export function buildRunPreview(exec: Pick<Execution, 'status' | 'duration' | 'errorSummary'> & { safeTest?: Execution['safeTest'] }, steps: ExecutionStep[]): RunPreview {
   const ran = steps.filter((s) => s.status !== 'skipped');
   const skipped = steps.filter((s) => s.status === 'skipped').map((s) => s.nodeName);
   const list: PreviewStep[] = ran.map((s, i) => ({ no: i + 1, name: s.nodeName, status: s.status, text: describe(s), stepId: s.stepId }));
@@ -267,6 +275,7 @@ export function buildRunPreview(exec: Pick<Execution, 'status' | 'duration' | 'e
     if (!outputsOf(s)?.preview) { emailStepsNotRecorded.push(s.nodeName); continue; }
     for (const m of outputsOf(s)?.preview ?? []) {
       emails.push({ step: s.nodeName, from: str(m.from), to: str(m.to), ...(str(m.meantFor) ? { meantFor: str(m.meantFor) } : {}), cc: str(m.cc), bcc: str(m.bcc),
+        ...(m.notSent === true ? { notSent: true } : {}), ...(str(m.why) ? { why: str(m.why) } : {}),
         subject: str(m.subject), html: m.html === true, body: str(m.body) });
     }
   }
@@ -278,6 +287,8 @@ export function buildRunPreview(exec: Pick<Execution, 'status' | 'duration' | 'e
     + (failed ? ` “${failed.nodeName}” failed.` : exec.status === 'success' ? ' Nothing failed.' : '');
 
   // Headline: the visitor's action, then what came of it.
+  // A preview (send nothing) run: nothing was sent or saved, so say what would have happened.
+  const isPreview = !!exec.safeTest?.dryRun || (emails.length > 0 && emails.every((e) => e.notSent));
   const parts: string[] = [];
   if (body?.action === 'end') parts.push(`${visitor} clicked End chat.`);
   else if (chat[0]?.answers) parts.push(`${visitor} filled in the form.`);
@@ -286,12 +297,13 @@ export function buildRunPreview(exec: Pick<Execution, 'status' | 'duration' | 'e
   if (reply) parts.push(body?.action === 'end' ? 'A goodbye was sent.' : 'A reply was sent.');
   if (emails.length) {
     const to = [...new Set(emails.map((e) => e.meantFor || e.to))];
-    parts.push(`Sent ${plural(emails.length, 'email')} to ${to.slice(0, 2).join(', ')}${to.length > 2 ? ` and ${to.length - 2} more` : ''}.`);
+    parts.push(`${isPreview ? 'Would send' : 'Sent'} ${plural(emails.length, 'email')} to ${to.slice(0, 2).join(', ')}${to.length > 2 ? ` and ${to.length - 2} more` : ''}.`);
   }
   const mainSaves = saved.filter((x) => x.count);
-  if (mainSaves.length) parts.push(`Saved ${mainSaves.map((x) => (x.count > 1 ? `${x.count} records to ${x.where}` : `to ${x.where}`)).join(', ')}.`);
+  if (mainSaves.length) parts.push(`${isPreview ? 'Would save' : 'Saved'} ${mainSaves.map((x) => (x.count > 1 ? `${x.count} records to ${x.where}` : `to ${x.where}`)).join(', ')}.`);
   if (failed) parts.push(`It stopped at “${failed.nodeName}”: ${failed.error?.message ?? exec.errorSummary ?? 'an error'}.`);
   else if (!['success', 'failed', 'cancelled'].includes(exec.status)) parts.push('Still running…');
+  if (isPreview) parts.unshift('Preview only, nothing was sent or changed.');
 
   return { headline: parts.join(' ') || 'The run finished.', detail, steps: list, skipped, chat, saved, emails, emailStepsNotRecorded };
 }

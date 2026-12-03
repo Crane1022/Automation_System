@@ -39,6 +39,7 @@ function setup(counterNext: number | null, existing: Record<string, unknown>[] =
   const writes: { op: string; path: string; data: Record<string, unknown> }[] = [];
   const sheetReads: string[] = [];
   const store: Record<string, Record<string, unknown>> = {};
+  let counter = counterNext;
   const http = {
     async request(req: { url: string }) {
       const u = new URL(req.url);
@@ -62,6 +63,13 @@ function setup(counterNext: number | null, existing: Record<string, unknown>[] =
       return { id: docId!, path: p };
     },
     update: async (p: string, data: Record<string, unknown>) => void writes.push({ op: 'update', path: p, data }),
+    // The real one is a database transaction (credential-service.ts): take the number, move the counter up.
+    nextNumber: async (p: string, field: string, start: number) => {
+      const n = counter ?? start;
+      counter = n + 1;
+      writes.push({ op: 'update', path: p, data: { [field]: counter } });
+      return n;
+    },
   };
   return { writes, sheetReads, http, fsAccess };
 }
@@ -100,13 +108,15 @@ describe('Shortzy (KL Short Stay chat box)', () => {
     expect(writes).toEqual([]);
   });
 
-  it('“Contact me?: Yes” saves a PMS tenant lead with the next LD number, the contact and the counter', async () => {
+  it('“Contact me?: Yes” takes the next LD number safely, then saves the PMS tenant lead and the contact', async () => {
     const form = 'Contact me?: Yes, please contact me\nLooking for: 2 Bedroom near KLCC\nCheck-in date: 2026-12-20\nHow long: Monthly stay\nBudget: RM 4,000';
     const { r, replies, writes } = await run({ action: 'message', message: form, sessionId: 'z2', page: 'https://shortstay.com.my/', profile },
       ['{"reply":"Thank you, Neo! Our team will contact you soon.\\n[[lead: Looking for: 2 Bedroom KLCC; Guests: 3; Note: Family of 3, monthly stay.]]"}']);
     expect(r.status).toBe('success');
     expect(replies).toEqual([{ reply: 'Thank you, Neo! Our team will contact you soon.' }]);
-    expect(writes.map((w) => `${w.op} ${w.path}`)).toEqual(['create offlineInquiries/LD-0007', 'create offlineInquiries/LD-0007/private/main', 'update counters/offlineInquiries']);
+    expect(writes.map((w) => `${w.op} ${w.path}`)).toEqual(['update counters/offlineInquiries', 'create offlineInquiries/LD-0007', 'create offlineInquiries/LD-0007/private/main']);
+    expect(writes[0]!.data).toEqual({ next: 8 });
+    writes.shift();
     expect(writes[0]!.data).toMatchObject({
       lookingFor: '2 Bedroom near KLCC · Monthly stay · from 2026-12-20 · 3 guests', source: 'Website chat', budget: 'RM 4,000', status: 'new',
       assignedToUid: null, loggedByName: 'Shortzy (website chat)', bookingId: null, note: 'Family of 3, monthly stay.', sessionId: 'z2',
@@ -114,7 +124,6 @@ describe('Shortzy (KL Short Stay chat box)', () => {
     });
     expect((writes[0]!.data.history as any[])[0]).toMatchObject({ by: 'Shortzy', text: 'Logged by Shortzy from the shortstay.com.my chat: Family of 3, monthly stay.' });
     expect(writes[1]!.data).toEqual({ contactName: 'Neo', phone: '+60111604824', phoneKey: '60111604824', email: 'neo@example.com' });
-    expect(writes[2]!.data).toEqual({ next: 8 });
   });
 
   it('a second “yes” in the same chat adds no second lead; no counter yet starts at LD-0001', async () => {
@@ -122,18 +131,21 @@ describe('Shortzy (KL Short Stay chat box)', () => {
     expect(t.writes).toEqual([]);
     expect(t.replies).toEqual([{ reply: 'Thanks!' }]);
     t = await run({ action: 'message', message: 'Contact me?: Yes, please contact me', sessionId: 'z4', profile }, ['{"reply":"Thanks!"}'], setup(null));
-    expect(t.writes.map((w) => w.path)).toEqual(['offlineInquiries/LD-0001', 'offlineInquiries/LD-0001/private/main', 'counters/offlineInquiries']);
-    expect(t.writes[0]!.data.lookingFor).toBe('Asked in the website chat');
+    expect(t.writes.map((w) => w.path)).toEqual(['counters/offlineInquiries', 'offlineInquiries/LD-0001', 'offlineInquiries/LD-0001/private/main']);
+    expect(t.writes[1]!.data.lookingFor).toBe('Asked in the website chat');
   });
 
-  it('a taken LD number saves nothing else and still replies', async () => {
+  it('a taken LD number saves no lead, still replies, and the next visitor gets the next number', async () => {
     const env = setup(7);
     await env.fsAccess.create('offlineInquiries', {}, 'LD-0007');
     env.writes.length = 0;
     const { r, replies, writes } = await run({ action: 'message', message: 'Contact me?: Yes, please contact me', sessionId: 'z5', profile }, ['{"reply":"Thanks!"}'], env);
     expect(r.status).toBe('success');
     expect(replies).toEqual([{ reply: 'Thanks!' }]);
-    expect(writes).toEqual([]);
+    // Only the counter moved (LD-0007 was used up), so the counter cannot get stuck on a taken number.
+    expect(writes.map((w) => `${w.op} ${w.path}`)).toEqual(['update counters/offlineInquiries']);
+    const next = await run({ action: 'message', message: 'Contact me?: Yes, please contact me', sessionId: 'z5b', profile }, ['{"reply":"Thanks!"}'], env);
+    expect(next.writes.map((w) => `${w.op} ${w.path}`)).toContain('create offlineInquiries/LD-0008');
   });
 
   it('“No, thanks” saves nothing; End chat forgets the conversation', async () => {

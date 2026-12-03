@@ -1,14 +1,22 @@
 <script setup lang="ts">
 import { clone } from '@/lib/clone';
-import { computed, inject, onBeforeUnmount, ref, watch, type ComputedRef, type Ref } from 'vue';
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch, type ComputedRef, type Ref } from 'vue';
 import { api } from '@/lib/api';
 import { Plus, X, Braces } from '@lucide/vue';
 import type { FieldDescriptor } from '@widebed/shared';
-import { PROVIDER_LABELS, type CredentialProvider } from '@widebed/shared';
+import { PROVIDER_LABELS, insertAt, readableTemplate, type CredentialProvider, type DataChip } from '@widebed/shared';
 import { useCredentialsStore } from '@/stores/credentials';
 
 /** Renders one config field from a node descriptor. */
-const props = defineProps<{ field: FieldDescriptor; modelValue: unknown; readonly?: boolean }>();
+const props = defineProps<{
+  field: FieldDescriptor;
+  modelValue: unknown;
+  readonly?: boolean;
+  /** Everyday view (default): formulas shown as readable labels where possible. Advanced: raw text. */
+  everyday?: boolean;
+  /** Insert buttons: fields this step received in the last run. */
+  chips?: DataChip[];
+}>();
 const emit = defineEmits<{ 'update:modelValue': [unknown] }>();
 
 // Field values are dynamic (string, number, list…), so this stays loosely typed.
@@ -176,6 +184,50 @@ function insertFx(text: string) {
   value.value = cur ? `${cur}${/\s$/.test(cur) ? '' : ' '}${text}` : text;
 }
 
+/* ---------- Insert buttons + readable view (Everyday) ---------- */
+const textEl = ref<HTMLInputElement | HTMLTextAreaElement | null>(null);
+const canInsert = computed(() => !!props.field.expressions && ['string', 'text'].includes(props.field.type) && !props.readonly);
+const focused = ref(false);
+let blurTimer: ReturnType<typeof setTimeout> | null = null;
+function onFocus() {
+  if (blurTimer) clearTimeout(blurTimer);
+  focused.value = true;
+}
+function onBlur() {
+  blurTimer = setTimeout(() => (focused.value = false), 150);
+}
+const showAllChips = ref(false);
+const shownChips = computed(() => (showAllChips.value ? props.chips ?? [] : (props.chips ?? []).slice(0, 8)));
+/** Puts {{ $json.x }} where the cursor is (or at the end). */
+function insertChip(c: DataChip) {
+  const cur = typeof value.value === 'string' ? value.value : '';
+  const el = textEl.value;
+  const r = insertAt(cur, c.insert, el?.selectionStart ?? cur.length, el?.selectionEnd ?? cur.length);
+  value.value = r.value;
+  nextTick(() => {
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(r.cursor, r.cursor);
+  });
+}
+/** Everyday: “Hi [Guest name],” instead of the formula, until the person clicks to edit. */
+const readable = computed(() => {
+  if (!props.everyday || !canFormula.value || !['string', 'text'].includes(props.field.type) || typeof value.value !== 'string' || !value.value.includes('{{')) return null;
+  const r = readableTemplate(value.value);
+  return r.simple ? r.parts : null;
+});
+const editingRaw = ref(false);
+function editRaw() {
+  if (props.readonly) return;
+  editingRaw.value = true;
+  nextTick(() => textEl.value?.focus());
+}
+function onRawBlur() {
+  onBlur();
+  setTimeout(() => !focused.value && (editingRaw.value = false), 160);
+}
+const showReadable = computed(() => !!readable.value && !editingRaw.value);
+
 const jsonError = computed(() => {
   if (props.field.type !== 'json' || typeof value.value !== 'string' || !value.value.trim()) return null;
   try {
@@ -192,7 +244,7 @@ const jsonError = computed(() => {
     <div class="flex items-center justify-between">
       <label class="label">{{ field.label }}<span v-if="field.required" class="text-bad"> *</span></label>
       <button
-        v-if="canFormula && formula && !readonly"
+        v-if="canFormula && formula && !readonly && !everyday"
         type="button"
         class="text-[10.5px] font-semibold font-mono px-1.5 h-5 rounded mb-1 inline-flex items-center gap-0.5 transition-colors"
         :class="showFx ? 'bg-[#6c4a8f] text-white' : 'bg-[#efe8f5] text-[#6c4a8f] hover:bg-[#e4d8f0]'"
@@ -200,12 +252,33 @@ const jsonError = computed(() => {
         title="Insert data or a formula"
         @click="showFx = !showFx"
       >fx</button>
-      <span v-else-if="field.expressions" class="text-[10px] text-subtle inline-flex items-center gap-0.5 mb-1" :title="'Supports {{ expressions }}'"><Braces class="size-3" />expr</span>
+      <span v-else-if="field.expressions && !everyday" class="text-[10px] text-subtle inline-flex items-center gap-0.5 mb-1" :title="'Supports {{ expressions }}'"><Braces class="size-3" />expr</span>
     </div>
 
-    <input v-if="field.type === 'string'" v-model="value" class="input font-[450]" :placeholder="field.placeholder" :readonly="readonly" />
+    <button
+      v-if="showReadable"
+      type="button"
+      class="w-full text-left rounded-md border border-line bg-surface px-2.5 py-1.5 text-[13px] leading-relaxed hover:border-brand whitespace-pre-wrap break-words"
+      :class="field.type === 'text' ? 'min-h-[72px] max-h-48 overflow-y-auto' : ''"
+      :title="readonly ? '' : 'Click to change'"
+      @click="editRaw"
+    ><template v-for="(p, k) in readable!" :key="k"><span v-if="p.kind === 'text'">{{ p.text }}</span><span v-else-if="p.kind === 'data'" class="inline-flex items-center rounded bg-brand-soft text-brand text-[12px] font-medium px-1.5 mx-0.5 align-baseline">{{ p.label }}</span></template></button>
+    <input v-else-if="field.type === 'string'" ref="textEl" v-model="value" class="input font-[450]" :placeholder="field.placeholder" :readonly="readonly" @focus="onFocus" @blur="onRawBlur" />
     <input v-else-if="field.type === 'number'" :value="value" type="number" class="input" :readonly="readonly" @input="value = Number(($event.target as HTMLInputElement).value)" />
-    <textarea v-else-if="field.type === 'text'" v-model="value" class="textarea" rows="3" :readonly="readonly" />
+    <textarea v-else-if="field.type === 'text'" ref="textEl" v-model="value" class="textarea" rows="3" :readonly="readonly" @focus="onFocus" @blur="onRawBlur" />
+    <div v-if="canInsert && chips?.length && focused" class="mt-1 flex flex-wrap items-center gap-1" role="group" aria-label="Insert data from the last run">
+      <span class="text-[11px] text-subtle mr-0.5">Insert:</span>
+      <button
+        v-for="c in shownChips"
+        :key="c.key"
+        type="button"
+        class="h-6 px-2 rounded-full border border-brand/30 bg-brand-soft text-brand text-[11.5px] font-medium hover:bg-brand hover:text-white"
+        :title="c.example ? `Example: ${c.example}` : 'Empty in the last run'"
+        @mousedown.prevent
+        @click="insertChip(c)"
+      >{{ c.label }}</button>
+      <button v-if="(chips?.length ?? 0) > 8" type="button" class="text-[11.5px] text-brand hover:underline" @mousedown.prevent @click="showAllChips = !showAllChips">{{ showAllChips ? 'Fewer' : `${chips!.length - 8} more` }}</button>
+    </div>
     <textarea v-else-if="field.type === 'json' || field.type === 'code'" v-model="value" class="textarea font-mono text-[12px]" rows="6" spellcheck="false" :readonly="readonly" :placeholder="field.placeholder" />
     <label v-else-if="field.type === 'boolean'" class="flex items-center gap-2 text-[13px] h-8">
       <input v-model="value" type="checkbox" class="accent-[var(--wb-brand)] size-4" :disabled="readonly" />
@@ -361,7 +434,7 @@ const jsonError = computed(() => {
       <div class="px-2.5 py-1.5 border-t border-line text-[11px] text-subtle">Works like n8n: <span class="font-mono">$('Step').item.json.x</span>, <span class="font-mono">.toUpperCase()</span>, <span class="font-mono">a ? b : c</span>. Formulas cannot reach the internet or files.</div>
     </div>
     <p v-if="preview" class="text-[11px] mt-1 leading-snug break-words" :class="preview.ok ? 'text-ok' : 'text-bad'">
-      <template v-if="preview.ok && preview.fromRun">Preview from the last run: <span class="font-mono bg-ok-soft px-1 rounded">{{ preview.text === '' ? '(empty)' : preview.text }}</span></template>
+      <template v-if="preview.ok && preview.fromRun">{{ everyday ? 'Example from the last run:' : 'Preview from the last run:' }} <span class="font-mono bg-ok-soft px-1 rounded">{{ preview.text === '' ? '(empty)' : preview.text }}</span></template>
       <template v-else-if="preview.ok">Preview (no run yet): <span class="font-mono">{{ preview.text === '' ? '(empty)' : preview.text }}</span></template>
       <template v-else>Formula problem: {{ preview.text }}</template>
     </p>

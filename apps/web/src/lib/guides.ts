@@ -27,6 +27,7 @@ export interface Guide {
 export type GuideKey =
   | 'overview'
   | 'workflows'
+  | 'workflowSettings'
   | 'editor'
   | 'executions'
   | 'executionDetail'
@@ -49,28 +50,32 @@ export type GuideKey =
 
 export const GUIDES: Record<GuideKey, Guide> = {
   overview: {
-    title: 'Overview',
-    summary: 'A quick health check of all your automations.',
+    title: 'Home',
+    summary: 'What needs you, what ran today and what is coming up.',
     sections: [
       {
         title: 'What you see here',
         steps: [
-          'Runs per day: green bars worked, red striped parts failed. Point at a bar for the exact numbers, or press “Show numbers” for a table.',
-          'Success rate: how many finished runs worked. 100% means nothing failed.',
-          'Running jobs: workflows working right now, and how many are waiting in line.',
-          'Recent activity: the latest runs. Click one to see every step.',
-          'System health: shows whether the server and database are working.',
+          'The top line says “Everything is running normally”, or how many things need your attention.',
+          'The four boxes check the schedule timer, the Google account (Gmail, Sheets), other connections and the database.',
+          'Needs your attention: each problem in plain words, most urgent first, with a button that takes you to the fix.',
+          'What ran today: every real run today (tests are left out) and what it did, e.g. “Sent 11 emails”.',
+          'Coming up: the next scheduled runs.',
+          'Numbers: the totals and the runs-per-day chart, lower down the page.',
         ],
       },
       {
-        title: 'When something is red',
-        text: 'A red “Failed” badge means a run stopped with an error.',
-        steps: ['Click the run in Recent activity.', 'Open the red step to read the error.', 'Fix the workflow (or the connection), then press Retry.'],
+        title: 'When something needs attention',
+        steps: [
+          'Read the item and press its button (for example “Reconnect on Credentials”).',
+          'After fixing it, open the run and press “Run again from where it stopped”.',
+          'The item disappears by itself once the problem is gone (for example after the next successful run).',
+        ],
         example: {
           title: 'Example',
-          lines: ['“Tenant Reminder” failed at “Send email”.', 'Error: “choose a connection”.', 'Fix: open the workflow → click the email node → pick the Gmail connection → Publish → Retry the run.'],
+          lines: ['“Gmail account” is signed out. Used by: Tenant Reminder.', 'Fix: Credentials → Reconnect the Google account.', 'Then open the stopped run and press “Run again from where it stopped”.'],
         },
-        tip: 'Don’t want to keep checking? A Super Admin can turn on failure alert emails in Settings.',
+        tip: '“The schedule timer has stopped checking in” means cron-job.org is not calling the system: scheduled workflows will not start until it does. Check the job at cron-job.org, or ask IT.',
       },
     ],
   },
@@ -308,22 +313,26 @@ export const GUIDES: Record<GuideKey, Guide> = {
 
   executionDetail: {
     title: 'Run details',
-    summary: 'Shows exactly what happened in one run, step by step.',
+    summary: 'What happened in one run, why it stopped, and what to do.',
     sections: [
       {
-        title: 'Check each step',
-        steps: ['Click a step on the left to see what went in (Input) and what came out (Output).', 'A red step shows the error message in plain text.'],
+        title: 'Read it top to bottom',
+        steps: [
+          'What happened: one sentence, e.g. “Stopped at Email: Rent reminder: the Google account is signed out. Nothing was sent or changed.”',
+          'Why and What to do: the reason in plain words and the steps to fix it, with buttons.',
+          'Step by step: each step and what it did. Technical details: the data that went in and out (for IT).',
+        ],
       },
       {
         title: 'Retry or cancel',
         steps: [
-          'Re-run from the failed step: the steps that finished keep their results and do not run again — no second email for them. Only the failed step and the ones after it run.',
-          'Retry from the start: runs every step again with the same starting data.',
+          'Run again from where it stopped: the steps that finished keep their results and do not run again — no second email for them. Only the failed step and the ones after it run.',
+          'Run again from the start: runs every step again with the same starting data.',
           'Cancel: stops a run that is still running or waiting.',
         ],
         example: {
           title: 'Example',
-          lines: ['Error: “Google connection expired”.', 'Fix: Credentials → reconnect the Google account.', 'Then come back here and press Retry.'],
+          lines: ['Why: “The Google account is signed out”.', 'Fix: Credentials → reconnect the Google account.', 'Then come back here and press “Run again from where it stopped”.'],
         },
         tip: 'The failed step itself runs again for all its items. If it sent some emails before it failed, those go out again — set its “If this step fails” to carry on so each item is handled on its own.',
       },
@@ -390,9 +399,34 @@ export const GUIDES: Record<GuideKey, Guide> = {
     ],
   },
 
+  workflowSettings: {
+    title: 'Workflow settings',
+    summary: 'Change what a workflow does without touching its steps: switch emails on or off, change the number of days, and keep one list of who gets copies.',
+    sections: [
+      {
+        title: 'Change a setting',
+        steps: [
+          'Switch an email on or off, change a number of days, or add and remove email addresses.',
+          'Press Save. Your change is kept but the live workflow still uses the old settings.',
+          'Press Save and publish. From the next run, the live workflow uses the new settings.',
+        ],
+        example: { title: 'Examples (Tenant Reminder)', lines: ['Rent reminder also 3 days before: change the days to 7, 3, 1', 'Stop the thank-you email: switch “Thank you” off', 'A new manager should get copies: add their email under “Copy (CC) every email to”'] },
+      },
+      {
+        title: 'Preview today’s emails',
+        steps: [
+          'Shows who would get which email today, and why, with the settings on the screen.',
+          'Nothing is sent, not even to you, and nothing in the PMS changes.',
+          'It reads today’s bookings from the PMS, so it needs the PMS connection to work. Gmail may be signed out: the preview still works.',
+        ],
+        tip: 'Preview before you publish a change, to check that the right people get the right emails.',
+      },
+    ],
+  },
+
   schedules: {
     title: 'Schedules',
-    summary: 'All workflows that run by themselves on a timetable, and when each runs next.',
+    summary: 'All workflows that run by themselves on a timetable: when each runs next, how the last run went, and whether the timer is working.',
     sections: [
       {
         title: 'Add a schedule',
@@ -406,6 +440,16 @@ export const GUIDES: Record<GuideKey, Guide> = {
             'One-off announcement: Once → 1 Dec 2026 → 9:00 AM',
           ],
         },
+      },
+      {
+        title: 'The schedule timer',
+        steps: [
+          'On the live system an outside timer (cron-job.org) calls every few minutes to start what is due.',
+          'Green “The schedule timer is working”: all good.',
+          'Red “stopped checking in”: nothing scheduled will start. Check the job at cron-job.org, or ask IT.',
+          'Red “Missed”: a run did not start at its time. Press “Run it now” to run it (the live version, exactly as the schedule would).',
+        ],
+        tip: 'The Tenant Reminder only sends what is due on the day it runs. If a day was missed, press “Run it now” the same day.',
       },
       {
         title: 'Not in the list?',
@@ -866,6 +910,7 @@ export const GUIDES: Record<GuideKey, Guide> = {
 export function guideForPath(path: string): GuideKey | null {
   if (path === '/') return 'overview';
   if (/^\/workflows\/[^/]+\/edit/.test(path)) return 'editor';
+  if (/^\/workflows\/[^/]+\/settings/.test(path)) return 'workflowSettings';
   if (path.startsWith('/workflows')) return 'workflows';
   if (/^\/executions\/[^/]+/.test(path)) return 'executionDetail';
   if (path.startsWith('/executions')) return 'executions';

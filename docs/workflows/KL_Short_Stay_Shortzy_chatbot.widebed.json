@@ -178,20 +178,22 @@
         },
         {
           "id": "s11",
-          "type": "data.firebaseRead",
+          "type": "data.firebaseNextNumber",
           "name": "Next lead number",
           "position": {
             "x": 1920,
             "y": 0
           },
           "config": {
-            "mode": "get",
             "collection": "counters",
             "docId": "offlineInquiries",
+            "field": "next",
+            "start": 1,
             "saveAs": "counter"
           },
           "credentialId": "cred_uKdsMd7Pcx5u4A",
-          "onError": "continue"
+          "onError": "continue",
+          "notes": "Takes the next lead number and moves the counter up in one safe step, so two visitors at once never get the same number."
         },
         {
           "id": "s12",
@@ -240,23 +242,6 @@
             "collection": "offlineInquiries/{{$json.id}}/private",
             "docId": "main",
             "data": "{{ ({ contactName: $('Chat message').item.json.body.profile.name, phone: $('Chat message').item.json.body.profile.phone, phoneKey: $('Chat message').item.json.body.profile.phoneKey, email: $('Chat message').item.json.body.profile.email }) }}"
-          },
-          "credentialId": "cred_uKdsMd7Pcx5u4A",
-          "onError": "continue"
-        },
-        {
-          "id": "s14",
-          "type": "data.firebaseUpdate",
-          "name": "Count the lead",
-          "position": {
-            "x": 2880,
-            "y": 0
-          },
-          "config": {
-            "collection": "counters",
-            "docId": "offlineInquiries",
-            "mode": "merge",
-            "data": "{{ ({ next: Number(String($('Save tenant lead').item.json.id).replace('LD-', '')) + 1 }) }}"
           },
           "credentialId": "cred_uKdsMd7Pcx5u4A",
           "onError": "continue"
@@ -414,20 +399,6 @@
           "targetHandle": "main"
         },
         {
-          "id": "c15",
-          "source": "s13",
-          "sourceHandle": "main",
-          "target": "s14",
-          "targetHandle": "main"
-        },
-        {
-          "id": "c16",
-          "source": "s14",
-          "sourceHandle": "main",
-          "target": "s5",
-          "targetHandle": "main"
-        },
-        {
           "id": "c17",
           "source": "g2",
           "sourceHandle": "c_end",
@@ -439,6 +410,13 @@
           "source": "s6",
           "sourceHandle": "main",
           "target": "s7",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c15",
+          "source": "s13",
+          "sourceHandle": "main",
+          "target": "s5",
           "targetHandle": "main"
         }
       ],

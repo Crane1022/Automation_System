@@ -108,7 +108,7 @@ async function logout() {
       <nav class="flex-1 overflow-y-auto p-2">
         <div class="h-6 px-2.5 flex items-center text-[11px] text-subtle">Overview</div>
         <RouterLink to="/" :class="itemClass('/')" @click="mobileOpen = false">
-          <LayoutDashboard class="size-4 shrink-0" /><span class="flex-1 truncate">Dashboard</span>
+          <LayoutDashboard class="size-4 shrink-0" /><span class="flex-1 truncate">Home</span>
         </RouterLink>
         <div v-for="g in groups" :key="g.key" class="mt-4">
           <div class="h-6 px-2.5 flex items-center text-[11px] text-subtle">{{ g.label }}</div>
