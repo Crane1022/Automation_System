@@ -80,6 +80,11 @@ const schema = z.object({
   CRON_CATCHUP_MINUTES: z.coerce.number().int().min(1).max(1440).default(180),
   /** How long /cron/run-schedules waits for the runs to finish (without Redis). */
   CRON_WAIT_SECONDS: z.coerce.number().int().min(0).max(800).default(240),
+  /**
+   * The timer service gives up after 30 seconds (cron-job.org). /cron/run-schedules answers within this
+   * time; runs that are still going keep running in the background (Vercel waitUntil) up to CRON_WAIT_SECONDS.
+   */
+  CRON_ANSWER_SECONDS: z.coerce.number().int().min(1).max(800).default(20),
 
   WEBHOOK_MAX_BODY_BYTES: z.coerce.number().int().default(1024 * 1024),
   /** Webhook calls with files (multipart/form-data, e.g. photos from a chat box). Vercel accepts at most 4.5 MB per request. */

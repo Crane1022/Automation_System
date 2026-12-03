@@ -53,6 +53,7 @@ export interface AppContext {
     cronSecret: string | null;
     cronCatchUpMs: number;
     cronWaitMs: number;
+    cronAnswerMs: number;
     /** Keep webhook calls open until their run ends (Vercel without Redis), in ms. 0 = off. */
     webhookWaitMs: number;
     /** "Wait and send back the reply" webhooks: the longest a caller waits, in ms. */

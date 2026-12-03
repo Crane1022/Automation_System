@@ -143,6 +143,7 @@ export function buildContext(config: Config, repos: Repositories, verifier: Toke
       cronSecret: config.CRON_SECRET || null,
       cronCatchUpMs: config.CRON_CATCHUP_MINUTES * 60_000,
       cronWaitMs: config.CRON_WAIT_SECONDS * 1000,
+      cronAnswerMs: Math.min(config.CRON_ANSWER_SECONDS, config.CRON_WAIT_SECONDS) * 1000,
       webhookWaitMs: config.VERCEL && !config.REDIS_URL ? config.WEBHOOK_WAIT_SECONDS * 1000 : 0,
       webhookReplyMs: config.WEBHOOK_REPLY_SECONDS * 1000,
       codeMaxMemoryMb: config.CODE_MAX_MEMORY_MB,
