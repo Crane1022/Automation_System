@@ -196,6 +196,10 @@ function describe(s: ExecutionStep): string {
       return p.isPrivate ? `Saved the private contact details (${p.where})` : `Saved to ${p.where}`;
     }
     case 'data.firebaseDelete': return `Deleted ${plural(n, 'record')}`;
+    case 'data.firebaseNextNumber': {
+      const nums = (outs?.main ?? []).map((i) => Object.values(i.json ?? {}).find((v) => v && typeof v === 'object' && 'next' in (v as object)) as { next?: unknown } | undefined).map((v) => v?.next).filter((v) => v !== undefined);
+      return nums.length === 1 ? `Took number ${String(nums[0])} from the counter` : `Took ${plural(nums.length || n, 'number')} from the counter`;
+    }
     case 'data.editFields': {
       const f = first ? Object.entries(first).filter(([, v]) => typeof v === 'string' && v).slice(-1)[0] : undefined;
       return f ? `Set ${label(f[0])}: ${cut(str(f[1]), 90)}` : 'Set the fields';

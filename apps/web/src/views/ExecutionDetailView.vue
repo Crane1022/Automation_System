@@ -2,9 +2,11 @@
 import PageHeader from '@/components/ui/PageHeader.vue';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { ArrowLeft, Pencil, RotateCw, SkipForward, Square } from '@lucide/vue';
+import { ArrowLeft, KeyRound, Link2, Pencil, RotateCw, SkipForward, Square } from '@lucide/vue';
 import type { Execution, ExecutionStep } from '@widebed/shared';
-import { TERMINAL_STATUSES } from '@widebed/shared';
+import { TERMINAL_STATUSES, explainError } from '@widebed/shared';
+import { runResult, runSentence, startedBy } from '@/lib/run-words';
+import { friendlyTime } from '@/lib/when';
 import { api, streamEvents } from '@/lib/api';
 import { toast, toastError } from '@/lib/toast';
 import { formatDate, formatDuration, triggerLabels } from '@/lib/format';
@@ -21,12 +23,24 @@ const exec = ref<Execution | null>(null);
 const steps = ref<ExecutionStep[]>([]);
 const selected = ref<string | null>(null);
 /** Step details (the default, with the JSON) or Preview (the run in plain words). */
-const tab = ref<'details' | 'preview'>('details');
+const tab = ref<'details' | 'preview'>('preview');
 function openStep(stepId: string) {
   selected.value = stepId;
   tab.value = 'details';
 }
 const error = ref<string | null>(null);
+
+/** "What happened / Why / What to do" for a run that did not finish. */
+const explained = computed(() => (exec.value && ['failed', 'cancelled'].includes(exec.value.status) ? explainError(exec.value.errorSummary) : null));
+const nothingSent = computed(() => /nothing was sent|nothing ran|before anything was sent/i.test(exec.value?.summary ?? '') || (exec.value?.status === 'failed' && !steps.value.some((s) => s.status === 'success' && /^(comm\.(gmailSend|telegram|ghlMessage)|data\.firebase(Create|Update|Delete))$/.test(s.nodeType))));
+async function copyLink() {
+  try {
+    await navigator.clipboard.writeText(window.location.href);
+    toast('Link copied. Paste it in your message to IT.', 'success');
+  } catch {
+    toast('Copy this page’s address from the browser bar.', 'info');
+  }
+}
 let stop: (() => void) | null = null;
 
 const current = computed(() => steps.value.find((s) => s.stepId === selected.value) ?? steps.value.find((s) => s.status === 'failed') ?? steps.value[0]);
@@ -92,7 +106,7 @@ onMounted(load);
 watch(() => route.params.id, () => {
   stop?.();
   selected.value = null;
-  tab.value = 'details';
+  tab.value = 'preview';
   exec.value = null;
   steps.value = [];
   load();
@@ -102,7 +116,7 @@ onBeforeUnmount(() => stop?.());
 
 <template>
   <div class="p-4 sm:p-6 lg:p-8 max-w-[1280px] mx-auto">
-    <button class="btn-ghost -ml-2 mb-3" @click="router.push('/executions')"><ArrowLeft class="size-4" />Executions</button>
+    <button class="btn-ghost -ml-2 mb-3" @click="router.push('/executions')"><ArrowLeft class="size-4" />Run history</button>
     <p v-if="error" class="card p-4 text-bad text-[13px]">{{ error }}</p>
 
     <template v-if="exec">
@@ -110,18 +124,53 @@ onBeforeUnmount(() => stop?.());
         <template #title>
           <div class="flex items-center gap-2.5">
             <h1 class="page-title">{{ exec.workflowName }}</h1>
-            <StatusBadge :status="exec.status" size="md" />
+            <span class="chip border-transparent" :class="runResult(exec).cls">{{ runResult(exec).label }}</span>
           </div>
-          <p class="text-[12px] text-subtle font-mono mt-1">{{ exec.executionId }}</p>
+          <p class="text-[13px] text-muted mt-1">{{ friendlyTime(exec.startedAt ?? exec.createdAt) }} · started by {{ startedBy(exec, auth.profile?.uid).toLowerCase() }}<template v-if="exec.duration"> · took {{ formatDuration(exec.duration) }}</template></p>
         </template>
         <div class="flex flex-wrap gap-2">
           <RouterLink :to="`/workflows/${exec.workflowId}/edit`" class="btn-secondary"><Pencil class="size-4" />Open workflow</RouterLink>
           <button v-if="live" class="btn-secondary" @click="cancel"><Square class="size-4" />Cancel</button>
-          <button v-if="['failed', 'cancelled'].includes(exec.status) && !exec.isTestRun && exec.resumable" class="btn-primary" title="Steps that finished are not repeated" @click="resume"><SkipForward class="size-4" />Re-run from the failed step</button>
-          <button v-if="['failed', 'cancelled'].includes(exec.status) && !exec.isTestRun" :class="exec.resumable ? 'btn-secondary' : 'btn-primary'" title="Runs every step again, from the start" @click="retry"><RotateCw class="size-4" />Retry from the start</button>
+          <button v-if="['failed', 'cancelled'].includes(exec.status) && !exec.isTestRun && exec.resumable" class="btn-primary" title="Steps that finished are not repeated" @click="resume"><SkipForward class="size-4" />Run again from where it stopped</button>
+          <button v-if="['failed', 'cancelled'].includes(exec.status) && !exec.isTestRun" :class="exec.resumable ? 'btn-secondary' : 'btn-primary'" title="Runs every step again, from the start" @click="retry"><RotateCw class="size-4" />Run again from the start</button>
         </div>
       </PageHeader>
 
+      <!-- Plain words first: what happened, why, and what to do -->
+      <div class="card p-4 mb-4 space-y-3">
+        <div>
+          <h2 class="label">What happened</h2>
+          <p class="text-[14px]">{{ runSentence(exec) }}</p>
+          <p v-if="exec.safeTest" class="text-[12px] text-warn mt-1">This was a safe test: emails went only to {{ exec.safeTest.emailTo }}, and nothing was saved to the databases.</p>
+          <p v-else-if="exec.isTestRun" class="text-[12px] text-muted mt-1">This was a test run of the draft, started from the editor.</p>
+        </div>
+        <template v-if="explained">
+          <div>
+            <h2 class="label">Why</h2>
+            <p class="text-[14px]"><b>{{ explained.title }}.</b> {{ explained.why }}</p>
+          </div>
+          <div>
+            <h2 class="label">What to do</h2>
+            <ol class="list-decimal pl-5 space-y-1 text-[14px]">
+              <li v-for="(t, i) in explained.todo" :key="i">{{ t.text }}</li>
+            </ol>
+            <div class="flex flex-wrap gap-2 mt-3">
+              <RouterLink v-if="explained.todo.some((t) => t.fix === 'credentials')" to="/credentials" class="btn-secondary h-8 text-[12px]"><KeyRound class="size-4" />Open Credentials</RouterLink>
+              <RouterLink v-if="explained.todo.some((t) => t.fix === 'workflow') || exec.isTestRun" :to="`/workflows/${exec.workflowId}/edit`" class="btn-secondary h-8 text-[12px]"><Pencil class="size-4" />Open the workflow</RouterLink>
+              <button v-if="explained.todo.some((t) => t.fix === 'it') || explained.kind === 'other'" class="btn-secondary h-8 text-[12px]" @click="copyLink"><Link2 class="size-4" />Copy a link for IT</button>
+            </div>
+            <p v-if="!exec.isTestRun" class="text-[12px] text-muted mt-3">
+              <template v-if="exec.resumable">“Run again from where it stopped” does not repeat the steps that finished, so nobody gets a second email.</template>
+              <template v-else-if="nothingSent">Nothing was sent or saved in this run, so running it again is safe.</template>
+              <template v-else>Running again starts from the beginning. Check “Step by step” below first: anything already sent would be sent again.</template>
+              <template v-if="explained.needsFixFirst"> Fix the problem first, or it will stop again.</template>
+            </p>
+          </div>
+        </template>
+      </div>
+
+      <details class="mb-4 text-[12px] text-muted">
+        <summary class="cursor-pointer select-none">Run information for IT</summary>
       <div class="card grid grid-cols-2 md:grid-cols-5 md:divide-x divide-line mb-4 [&>div]:border-line max-md:[&>div:nth-child(odd)]:border-r max-md:[&>div:nth-child(n+3)]:border-t">
         <div class="p-3"><div class="label">Trigger</div><div class="text-[13px]">{{ triggerLabels[exec.triggerType] }}</div></div>
         <div class="p-3"><div class="label">Version</div><div class="text-[13px]">{{ exec.isTestRun ? (exec.safeTest ? 'Draft (safe test)' : 'Draft (test run)') : `v${exec.workflowVersion}` }}</div>
@@ -130,24 +179,26 @@ onBeforeUnmount(() => stop?.());
         <div class="p-3"><div class="label">Duration</div><div class="text-[13px] tabular-nums">{{ formatDuration(exec.duration) }}</div></div>
         <div class="p-3"><div class="label">Initiated by</div><div class="text-[13px] truncate">{{ exec.initiatedBy === auth.profile?.uid ? 'You' : exec.initiatedBy ?? (exec.triggerType === 'schedule' ? 'Schedule' : 'External (webhook)') }}</div></div>
       </div>
-      <div v-if="exec.errorSummary" class="rounded-md bg-bad-soft text-bad text-[13px] p-3 mb-4">{{ exec.errorSummary }}</div>
+      <p class="font-mono mt-2">Run ID: {{ exec.executionId }}</p>
+      <div v-if="exec.errorSummary" class="rounded-md bg-bad-soft text-bad text-[12px] p-3 mt-2">Original error message: {{ exec.errorSummary }}</div>
+      </details>
       <div v-if="exec.retryOf" class="text-[12px] text-muted mb-4">
         {{ exec.resumedFrom ? 'Started again from the failed step of' : 'Retry of' }} <RouterLink :to="`/executions/${exec.retryOf}`" class="text-brand underline">{{ exec.retryOf }}</RouterLink>
         <template v-if="exec.resumedFrom"> — steps marked “earlier run” were not repeated.</template>
       </div>
 
       <div role="tablist" aria-label="How to show this run" class="flex gap-1 border-b border-line mb-4">
-        <button role="tab" :aria-selected="tab === 'details'" class="h-11 px-3.5 -mb-px border-b-2 text-[13px]" :class="tab === 'details' ? 'border-ink font-semibold text-ink' : 'border-transparent text-muted hover:text-ink'" @click="tab = 'details'">Step details</button>
         <button role="tab" :aria-selected="tab === 'preview'" class="h-11 px-3.5 -mb-px border-b-2 text-[13px] inline-flex items-center gap-2" :class="tab === 'preview' ? 'border-ink font-semibold text-ink' : 'border-transparent text-muted hover:text-ink'" @click="tab = 'preview'">
-          Preview <span class="rounded-full bg-info-soft text-info px-2 py-0.5 text-[11px] font-medium">Easy view</span>
+          Step by step <span class="rounded-full bg-info-soft text-info px-2 py-0.5 text-[11px] font-medium">Easy view</span>
         </button>
+        <button role="tab" :aria-selected="tab === 'details'" class="h-11 px-3.5 -mb-px border-b-2 text-[13px]" :class="tab === 'details' ? 'border-ink font-semibold text-ink' : 'border-transparent text-muted hover:text-ink'" @click="tab = 'details'">Technical details</button>
       </div>
 
       <ExecutionPreview v-if="tab === 'preview'" :exec="exec" :steps="steps" @open-step="openStep" />
 
       <div v-else class="grid lg:grid-cols-[320px_minmax(0,1fr)] gap-4">
         <div class="card self-start">
-          <div class="px-4 h-11 flex items-center border-b border-line section-title">Nodes ({{ steps.length }})</div>
+          <div class="px-4 h-11 flex items-center border-b border-line section-title">Steps ({{ steps.length }})</div>
           <ol>
             <li
               v-for="(s, i) in steps"
@@ -164,7 +215,7 @@ onBeforeUnmount(() => stop?.());
               <StatusBadge :status="s.status" />
             </li>
           </ol>
-          <p v-if="!steps.length" class="p-4 text-[13px] text-muted">No node has run yet.</p>
+          <p v-if="!steps.length" class="p-4 text-[13px] text-muted">No step ran.</p>
         </div>
 
         <div v-if="current" class="card p-4 space-y-4 min-w-0">

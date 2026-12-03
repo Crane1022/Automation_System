@@ -194,6 +194,13 @@ export interface FirestoreAccess {
   create(collectionPath: string, data: Record<string, unknown>, docId?: string): Promise<{ id: string; path: string }>;
   update(docPath: string, data: Record<string, unknown>, merge: boolean): Promise<void>;
   delete(docPath: string): Promise<void>;
+  /**
+   * Reserves the next number of a counter in one database transaction: reads `field` of the
+   * document (or `start` when there is none), saves that number + 1 and returns the reserved
+   * number. Two runs at the same moment always get different numbers.
+   * `peek` only reads (safe test mode): nothing is saved.
+   */
+  nextNumber?(docPath: string, field: string, start: number, opts?: { peek?: boolean }): Promise<number>;
 }
 
 /** Helper for nodes that need a service: fails clearly if the platform did not provide it. */

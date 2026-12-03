@@ -18,3 +18,5 @@ export * from './performance.js';
 export * from './custom-steps.js';
 export * from './search.js';
 export * from './execution-preview.js';
+export * from './explain.js';
+export * from './attention.js';

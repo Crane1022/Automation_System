@@ -560,6 +560,21 @@ export class CredentialService {
         write();
         await db.doc(checkDoc(path)).delete();
       }),
+      nextNumber: (path, field, start, opts) => wrap(async () => {
+        const ref = db.doc(checkDoc(path));
+        const read = (snap: FirebaseFirestore.DocumentSnapshot) => {
+          const v = Number(snap.exists ? snap.get(field) : NaN);
+          return Number.isFinite(v) && v >= 0 ? Math.floor(v) : start;
+        };
+        if (opts?.peek) return read(await ref.get());
+        write();
+        // One transaction: Firestore retries it if another run changed the counter in between.
+        return db.runTransaction(async (tx) => {
+          const n = read(await tx.get(ref));
+          tx.set(ref, { [field]: n + 1 }, { merge: true });
+          return n;
+        });
+      }),
     };
   }
 

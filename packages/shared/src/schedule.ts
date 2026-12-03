@@ -144,10 +144,27 @@ export function describeSchedule(s: ScheduleSettings): string {
       return n === 1 ? `Every ${unit.replace(/s$/, '')}` : `Every ${n} ${unit}`;
     }
     case 'cron':
-      return `Cron “${s.cron ?? ''}”`;
+      return describeCron(s.cron ?? '') ?? `Cron “${s.cron ?? ''}”`;
     default:
       return 'Unknown schedule';
   }
+}
+
+/**
+ * Plain words for the simple cron patterns people (and n8n imports) use most:
+ * "0 9 * * *" → "Every day at 9:00 AM", "30 14 * * 1,4" → "Every Monday and Thursday at 2:30 PM",
+ * "0 10 25 * *" → "On the 25th of every month at 10:00 AM". Anything else → null.
+ */
+export function describeCron(cron: string): string | null {
+  const m = /^(\d{1,2}) (\d{1,2}) (\*|\d{1,2}) \* (\*|[0-6](?:,[0-6])*)$/.exec(cron.trim().replace(/\s+/g, ' '));
+  if (!m) return null;
+  const [min, hour, dom, dow] = [Number(m[1]), Number(m[2]), m[3]!, m[4]!];
+  if (min > 59 || hour > 23) return null;
+  const time = `${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+  if (dom !== '*' && dow !== '*') return null;
+  if (dom !== '*') return Number(dom) >= 1 && Number(dom) <= 31 ? describeSchedule({ mode: 'monthly', dayOfMonth: dom, time }) : null;
+  if (dow !== '*') return describeSchedule({ mode: 'weekly', weekdays: dow.split(','), time });
+  return describeSchedule({ mode: 'daily', time });
 }
 
 /** Current date and time in a time zone as "YYYY-MM-DD HH:MM" (for "is this in the past?"). */

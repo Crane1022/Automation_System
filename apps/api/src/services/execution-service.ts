@@ -8,7 +8,8 @@ import type {
   Workflow,
   WorkflowDefinition,
 } from '@widebed/shared';
-import { MAX_SUBWORKFLOW_DEPTH, TERMINAL_STATUSES, WORKFLOW_FAILED_EVENT, WORKFLOW_SCHEMA_VERSION, customStepVisible, redactSecrets, searchTokensOf } from '@widebed/shared';
+import { MAX_SUBWORKFLOW_DEPTH, TERMINAL_STATUSES, WORKFLOW_FAILED_EVENT, WORKFLOW_SCHEMA_VERSION, customStepVisible, redactSecrets, searchTokensOf, summarizeRun } from '@widebed/shared';
+import type { RunSummaryStep } from '@widebed/shared';
 import type { RunResult } from '@widebed/engine';
 import { readFileContent } from './text-extract.js';
 import { createHash } from 'node:crypto';
@@ -325,10 +326,12 @@ export class ExecutionService {
     this.emit({ type: 'execution.status', executionId: id, status });
   }
 
-  private async finalize(id: string, status: 'success' | 'failed' | 'cancelled', errorSummary: string | null, startedAt: string | null, stepCount?: number) {
+  private async finalize(id: string, status: 'success' | 'failed' | 'cancelled', errorSummary: string | null, startedAt: string | null, stepCount?: number, summary?: string) {
     const completedAt = nowIso();
     const duration = startedAt ? Date.parse(completedAt) - Date.parse(startedAt) : 0;
-    await this.deps.repos.executions.update(id, { status, errorSummary, completedAt, duration, ...(stepCount !== undefined ? { stepCount } : {}) });
+    // A plain sentence for the run history; runs that end without step data get one from the error alone.
+    const plain = summary ?? summarizeRun({ status, errorSummary, steps: [] });
+    await this.deps.repos.executions.update(id, { status, errorSummary, summary: plain, completedAt, duration, ...(stepCount !== undefined ? { stepCount } : {}) });
     this.emit({ type: 'execution.status', executionId: id, status, errorSummary, duration });
     if (status === 'failed' && this.failureHook) void this.failureHook(id).catch(() => undefined);
     if (status === 'failed') void this.startErrorWorkflows(id).catch((err) => console.error('[error workflows]', (err as Error).message));
@@ -563,14 +566,17 @@ export class ExecutionService {
 
       await repos.executions.update(executionId, keepForLater(exec, result)).catch((err) => console.error('[executions] could not keep search data', (err as Error).message));
 
+      const failedStep = result.steps.find((s) => s.nodeId === result.failedNodeId);
+      const plain = (status: 'success' | 'failed' | 'cancelled', errorSummary: string | null) =>
+        summarizeRun({ status, errorSummary, steps: summaryStepsOf(result), failedStepName: failedStep?.nodeName ?? null });
       if (result.status === 'cancelled' && timedOut) {
-        await this.finalize(executionId, 'failed', `Execution timed out after ${effectiveTimeout} ms`, startedAt, stepCount);
+        const msg = `Execution timed out after ${effectiveTimeout} ms`;
+        await this.finalize(executionId, 'failed', msg, startedAt, stepCount, plain('failed', msg));
       } else if (result.status === 'success') {
-        await this.finalize(executionId, 'success', null, startedAt, stepCount);
+        await this.finalize(executionId, 'success', null, startedAt, stepCount, plain('success', null));
       } else {
-        const failed = result.steps.find((s) => s.nodeId === result.failedNodeId);
-        const summary = result.status === 'cancelled' ? 'Cancelled by user' : `${failed?.nodeName ?? 'Node'}: ${result.error?.message ?? 'failed'}`;
-        await this.finalize(executionId, result.status, summary, startedAt, stepCount);
+        const summary = result.status === 'cancelled' ? 'Cancelled by user' : `${failedStep?.nodeName ?? 'Node'}: ${result.error?.message ?? 'failed'}`;
+        await this.finalize(executionId, result.status, summary, startedAt, stepCount, plain(result.status, summary));
       }
       return { result, definition };
     } catch (err) {
@@ -582,6 +588,22 @@ export class ExecutionService {
       this.controllers.delete(executionId);
     }
   }
+}
+
+/**
+ * The steps of a finished run, with how many items each passed on, for the plain-language summary.
+ * Steps reused from an earlier run ("start again from the failed step") are left out: they did not
+ * send anything this time.
+ */
+export function summaryStepsOf(result: RunResult): RunSummaryStep[] {
+  return result.steps
+    .filter((s) => !(s.outputData && typeof s.outputData === 'object' && (s.outputData as Record<string, unknown>).reusedFromEarlierRun))
+    .map((s) => ({
+      nodeName: s.nodeName,
+      nodeType: s.nodeType,
+      status: s.status,
+      itemCount: Object.entries(result.outputs[s.nodeId] ?? {}).filter(([handle]) => handle !== 'preview' && handle !== 'error').reduce((n, [, items]) => n + items.length, 0),
+    }));
 }
 
 /** The largest kept step results for “start again from the failed step”. Bigger runs can only be retried from the start. */
@@ -651,6 +673,8 @@ export function safeTestFirestore(access: FirestoreAccess): FirestoreAccess {
     },
     async update() {},
     async delete() {},
+    // Only look at the counter: the number is not used up.
+    ...(access.nextNumber ? { nextNumber: (p: string, f: string, start: number) => access.nextNumber!(p, f, start, { peek: true }) } : {}),
   };
 }
 

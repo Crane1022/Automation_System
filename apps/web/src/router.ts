@@ -23,9 +23,9 @@ export const router = createRouter({
       path: '/',
       component: () => import('@/layouts/AppLayout.vue'),
       children: [
-        { path: '', component: () => import('@/views/OverviewView.vue'), meta: { title: 'Dashboard' } },
+        { path: '', component: () => import('@/views/OverviewView.vue'), meta: { title: 'Home' } },
         { path: 'workflows', component: () => import('@/views/WorkflowsView.vue'), meta: { title: 'Workflows' } },
-        { path: 'executions', component: () => import('@/views/ExecutionsView.vue'), meta: { title: 'Executions' } },
+        { path: 'executions', component: () => import('@/views/ExecutionsView.vue'), meta: { title: 'Run history' } },
         { path: 'executions/:id', component: () => import('@/views/ExecutionDetailView.vue'), meta: { title: 'Execution' } },
         { path: 'users', component: () => import('@/views/UsersView.vue'), meta: { title: 'Users & Permissions', permission: 'user.manage' } },
         { path: 'integrations', component: () => import('@/views/IntegrationsView.vue'), meta: { title: 'Integrations' } },

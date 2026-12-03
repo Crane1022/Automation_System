@@ -7,7 +7,7 @@ import { httpRequest, respondWebhook } from './nodes/http-request.js';
 import { combineNode, filterNode, limitNode, loopNode, mergeNode, switchNode, waitNode } from './nodes/logic.js';
 import { eventTrigger, scheduleTrigger } from './nodes/triggers.js';
 import { codeNode } from './nodes/code.js';
-import { firebaseCreate, firebaseDelete, firebaseRead, firebaseUpdate } from './nodes/firebase.js';
+import { firebaseCreate, firebaseDelete, firebaseNextNumber, firebaseRead, firebaseUpdate } from './nodes/firebase.js';
 import { gmailRead, gmailSend } from './nodes/gmail.js';
 import { sheetsCreateRow, sheetsRead, sheetsUpdateRow } from './nodes/sheets.js';
 import { aiAgent, aiChat, aiClassify, aiExtract } from './nodes/ai.js';
@@ -68,7 +68,7 @@ export class NodeRegistry {
  * “If this step fails” set to carry on, the engine runs them one item at a time.
  */
 const ITEM_BY_ITEM = new Set([
-  'comm.gmailSend', 'data.httpRequest', 'data.firebaseRead', 'data.firebaseCreate', 'data.firebaseUpdate', 'data.firebaseDelete',
+  'comm.gmailSend', 'data.httpRequest', 'data.firebaseRead', 'data.firebaseCreate', 'data.firebaseUpdate', 'data.firebaseDelete', 'data.firebaseNextNumber',
   'comm.sheetsCreateRow', 'comm.ghlMessage', 'comm.telegram', 'ai.chat', 'ai.classify', 'ai.extract', 'ai.chatbot', 'ai.image',
 ]);
 
@@ -79,7 +79,7 @@ export function createDefaultRegistry(): NodeRegistry {
     // logic
     ifCondition, switchNode, filterNode, mergeNode, loopNode, waitNode, combineNode, limitNode, sortNode, removeDuplicatesNode, groupSumNode, splitOutNode, runWorkflowNode,
     // data
-    editFieldsNode, dateTimeNode, readFileNode, httpRequest, respondWebhook, codeNode, firebaseRead, firebaseCreate, firebaseUpdate, firebaseDelete,
+    editFieldsNode, dateTimeNode, readFileNode, httpRequest, respondWebhook, codeNode, firebaseRead, firebaseCreate, firebaseUpdate, firebaseDelete, firebaseNextNumber,
     // communication
     gmailSend, gmailRead, ghlMessage, telegramSend,
     sheetsRead, sheetsCreateRow, sheetsUpdateRow,

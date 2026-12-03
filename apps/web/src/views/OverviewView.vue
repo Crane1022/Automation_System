@@ -11,7 +11,8 @@ import { formatDuration, timeAgo, triggerLabels } from '@/lib/format';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import DailyRunsChart from '@/components/DailyRunsChart.vue';
-import type { DailyRunStats } from '@widebed/shared';
+import type { AttentionReport, DailyRunStats } from '@widebed/shared';
+import TodayPanel from '@/components/today/TodayPanel.vue';
 
 interface Stats {
   workflows: { total: number; active: number; inactive: number } | null;
@@ -33,6 +34,9 @@ const range = ref<'1' | '7' | '30' | '90'>('30');
 const stats = ref<Stats | null>(null);
 const health = ref<Health | null>(null);
 const daily = ref<DailyRunStats[] | null>(null);
+const attention = ref<AttentionReport | null>(null);
+/** Today's runs for the "What ran today" list (independent of the range buttons). */
+const today = ref<Execution[]>([]);
 const loading = ref(false);
 const error = ref<string | null>(null);
 
@@ -44,6 +48,11 @@ async function load(quiet = false) {
     const [s, h] = await Promise.all([api<Stats>('/dashboard/stats', { query: { from }, quiet }), api<Health>('/system/health', { quiet })]);
     stats.value = s;
     health.value = h;
+    // "Today" is loaded on its own: if it fails, the numbers below still show.
+    api<AttentionReport>('/dashboard/attention', { quiet: true }).then((r) => (attention.value = r)).catch(() => undefined);
+    const midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    api<{ items: Execution[] }>('/executions', { query: { from: midnight.toISOString(), limit: 25 }, quiet: true }).then((r) => (today.value = r.items)).catch(() => undefined);
     // The chart is a nice-to-have: if it fails, the rest of the page still shows.
     api<{ days: DailyRunStats[] }>('/dashboard/daily', { query: { days: 14, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }, quiet: true })
       .then((r) => (daily.value = r.days))
@@ -83,7 +92,7 @@ const uptime = computed(() => {
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1280px] mx-auto">
-    <PageHeader :title="`Good to see you, ${auth.profile?.name?.split(' ')[0] ?? ''}`" subtitle="Here is how your automations are doing.">
+    <PageHeader :title="`Good to see you, ${auth.profile?.name?.split(' ')[0] ?? ''}`" subtitle="Here is what needs you, what ran today and what's coming up.">
       <div class="flex items-center gap-2">
         <div class="flex rounded-md border border-line-strong bg-surface p-0.5">
           <button
@@ -102,6 +111,9 @@ const uptime = computed(() => {
 
     <p v-if="error" class="card p-4 text-bad text-[13px] mb-6">{{ error }}</p>
 
+    <TodayPanel :report="attention" :recent="today" :health="health" />
+
+    <h2 class="section-title mb-3 mt-2">Numbers</h2>
     <Skeleton v-if="!stats && !error" kind="tiles" :rows="4" class="mb-4" />
     <div v-else class="grid grid-cols-2 xl:grid-cols-4 gap-4 mb-4">
       <div v-for="(t, idx) in tiles" :key="t.label" class="animate-in card p-4" :style="{ '--i': idx }">

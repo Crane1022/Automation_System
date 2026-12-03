@@ -1,5 +1,5 @@
 import type { DailyRunStats, SystemSettings } from '@widebed/shared';
-import { DEFAULT_SYSTEM_SETTINGS } from '@widebed/shared';
+import { DEFAULT_SYSTEM_SETTINGS, explainError } from '@widebed/shared';
 import type { Repositories, StoredExecution } from '../repositories/types.js';
 import type { CredentialService } from './credential-service.js';
 
@@ -58,10 +58,16 @@ export class SystemService {
 
   private alertBody(exec: StoredExecution, name?: string) {
     const base = (this.d.webBaseUrl ?? this.d.publicBaseUrl).replace(/\/$/, '');
+    const plain = explainError(exec.errorSummary);
     return [
       `The workflow "${name ?? exec.workflowId}" did not finish.`,
       '',
-      `What went wrong: ${exec.errorSummary ?? 'unknown error'}`,
+      ...(exec.summary ? [`What happened: ${exec.summary}`] : []),
+      `Why: ${plain.title}. ${plain.why}`,
+      'What to do:',
+      ...plain.todo.map((t, i) => `  ${i + 1}. ${t.text}`),
+      '',
+      `Original error message (for IT): ${exec.errorSummary ?? 'unknown error'}`,
       `Started by: ${exec.triggerType}`,
       `When: ${exec.completedAt ?? exec.createdAt}`,
       '',
