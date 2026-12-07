@@ -151,6 +151,78 @@ describe('n8n import', () => {
     expect((await request(app).post('/api/workflows/import').set(as('boss')).send({ file: { hello: 1 } })).status).toBe(400);
   });
 
+  it('P0 Issue 3 — strips a sensitive header from an n8n import instead of storing it as plain text', () => {
+    const file = {
+      name: 'x',
+      nodes: [
+        {
+          id: 'h',
+          name: 'Call API',
+          type: 'n8n-nodes-base.httpRequest',
+          typeVersion: 4,
+          position: [0, 0],
+          parameters: {
+            url: 'https://api.example.com/x',
+            sendHeaders: true,
+            headerParameters: { parameters: [{ name: 'X-Auth-Token', value: 'topsecret' }, { name: 'X-Request-Id', value: 'abc' }] },
+          },
+        },
+      ],
+      connections: {},
+    };
+    const res = convertN8n(file as any);
+    const node = res.definition.nodes[0]!;
+    expect(node.config.headers).toEqual([{ key: 'X-Request-Id', value: 'abc' }]); // ordinary header kept
+    expect(res.report.needsCredential).toEqual(['Call API']);
+    expect(res.report.warnings.join('\n')).toMatch(/X-Auth-Token.*looked like an authentication key/);
+  });
+
+  it('second-round Finding 1 — strips a custom credential-shaped header name not on the exact list', () => {
+    const file = {
+      name: 'x',
+      nodes: [
+        {
+          id: 'h',
+          name: 'Call API',
+          type: 'n8n-nodes-base.httpRequest',
+          typeVersion: 4,
+          position: [0, 0],
+          parameters: {
+            url: 'https://api.example.com/x',
+            sendHeaders: true,
+            headerParameters: { parameters: [{ name: 'X-Partner-Credential', value: 'topsecret' }, { name: 'X-Idempotency-Key', value: 'idem-123' }] },
+          },
+        },
+      ],
+      connections: {},
+    };
+    const res = convertN8n(file as any);
+    expect(res.definition.nodes[0]!.config.headers).toEqual([{ key: 'X-Idempotency-Key', value: 'idem-123' }]);
+    expect(res.report.needsCredential).toEqual(['Call API']);
+    expect(res.report.warnings.join('\n')).toMatch(/X-Partner-Credential.*looked like an authentication key/);
+  });
+
+  it('does not warn or flag needsCredential when n8n headers are all ordinary', () => {
+    const file = {
+      name: 'x',
+      nodes: [
+        {
+          id: 'h',
+          name: 'Call API',
+          type: 'n8n-nodes-base.httpRequest',
+          typeVersion: 4,
+          position: [0, 0],
+          parameters: { url: 'https://api.example.com/x', sendHeaders: true, headerParameters: { parameters: [{ name: 'X-Request-Id', value: 'abc' }] } },
+        },
+      ],
+      connections: {},
+    };
+    const res = convertN8n(file as any);
+    expect(res.definition.nodes[0]!.config.headers).toEqual([{ key: 'X-Request-Id', value: 'abc' }]);
+    expect(res.report.needsCredential).toEqual([]);
+    expect(res.report.warnings.join('\n')).not.toMatch(/looked like an authentication key/);
+  });
+
   it('translates expressions', () => {
     const w: string[] = [];
     expect(convertValue('={{ $json.a }}', (m) => w.push(m), 'x')).toBe('{{ $json.a }}');
@@ -189,6 +261,32 @@ describe('Widebed export / import', () => {
     expect(copy.body.draftDefinition.nodes).toEqual(definition.nodes);
     expect(copy.body.tags).toEqual(['x']);
     expect(copy.body.workflowId).not.toBe(id);
+  });
+
+  it('P0 Issue 3 — redacts a sensitive header that slipped into an unpublished draft before exporting', async () => {
+    const created = await request(app).post('/api/workflows').set(as('boss')).send({ name: 'Leaky draft' });
+    const id = created.body.workflowId;
+    const definition = {
+      schemaVersion: 1,
+      nodes: [
+        { id: 't', type: 'trigger.manual', name: 'Start', position: { x: 0, y: 0 }, config: {} },
+        {
+          id: 'h',
+          type: 'data.httpRequest',
+          name: 'Call',
+          position: { x: 200, y: 0 },
+          // A draft save is not blocked by configSchema validation, so this (otherwise
+          // disallowed) plain-text sensitive header can exist in a saved-but-unpublished draft.
+          config: { method: 'GET', url: 'https://api.example.com/x', headers: [{ key: 'X-Auth-Token', value: 'leaked-secret-value' }, { key: 'X-Request-Id', value: 'abc' }] },
+        },
+      ],
+      connections: [{ id: 'c', source: 't', sourceHandle: 'main', target: 'h', targetHandle: 'main' }],
+    };
+    await request(app).put(`/api/workflows/${id}/draft`).set(as('boss')).send({ definition });
+    const exp = await request(app).get(`/api/workflows/${id}/export`).set(as('boss'));
+    const headers = exp.body.workflow.definition.nodes.find((n: any) => n.id === 'h').config.headers;
+    expect(headers).toEqual([{ key: 'X-Auth-Token', value: '[REDACTED]' }, { key: 'X-Request-Id', value: 'abc' }]);
+    expect(JSON.stringify(exp.body)).not.toMatch(/leaked-secret-value/);
   });
 });
 

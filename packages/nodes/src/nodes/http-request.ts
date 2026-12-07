@@ -1,17 +1,14 @@
 import { z } from 'zod';
-import { hostAllowed, type Item } from '@widebed/shared';
+import { hostAllowed, isSensitiveHeaderName, type Item } from '@widebed/shared';
 import { defineNode, NodeError, requireService } from '../types.js';
 import { SsrfError } from '../http/safe-http.js';
 
 const keyValue = z.array(z.object({ key: z.string(), value: z.unknown() })).default([]);
 
-/** Header names that must come from a credential, not a plain workflow field. */
 /** Sets a header unless it is already there in any upper/lower case (avoids sending it twice). */
 function defaultHeader(headers: Record<string, string>, name: string, value: string) {
   if (!Object.keys(headers).some((k) => k.toLowerCase() === name)) headers[name] = value;
 }
-
-const SENSITIVE_HEADERS = /^(authorization|proxy-authorization|cookie|x-api-key|api-key)$/i;
 
 export const httpRequest = defineNode({
   descriptor: {
@@ -98,8 +95,8 @@ export const httpRequest = defineNode({
     url: z.string().min(1, 'URL is required'),
     query: keyValue,
     headers: keyValue.refine(
-      (list) => !list.some((h) => SENSITIVE_HEADERS.test(h.key.trim())),
-      'Authorization / API-key headers must come from a credential, not a plain field',
+      (list) => !list.some((h) => isSensitiveHeaderName(h.key)),
+      'Authorization / API-key / auth-token headers must come from a credential, not a plain field',
     ),
     auth: z.string().default(''),
     bodyType: z.enum(['none', 'fields', 'json', 'text']).default('none'),
@@ -173,6 +170,10 @@ export const httpRequest = defineNode({
           method: cfg.method,
           url: url.toString(),
           headers,
+          // Tells the client which header carries the credential's secret, so it is
+          // dropped the instant a redirect crosses to a different origin — regardless
+          // of what name the credential happens to use for it.
+          credentialHeaderNames: key ? [key.headerName] : undefined,
           body,
           timeoutMs: cfg.timeoutMs,
           signal: ctx.signal,

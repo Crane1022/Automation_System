@@ -2,6 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns';
 import type { LookupFunction } from 'node:net';
+import { isSensitiveHeaderName } from '@widebed/shared';
 import { isBlockedAddress } from './ip.js';
 
 /**
@@ -28,6 +29,13 @@ export interface SafeHttpRequest {
   method: string;
   url: string;
   headers?: Record<string, string>;
+  /**
+   * Names (from `headers`) of headers whose value came from an encrypted credential —
+   * e.g. the API-key header a "Sign in with" connection attaches. Dropped the instant a
+   * redirect crosses to a different origin, regardless of what name the credential uses,
+   * so a credential can never reach a host its connection didn't name.
+   */
+  credentialHeaderNames?: string[];
   body?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -154,12 +162,15 @@ export function createSafeHttpClient(opts: SafeHttpOptions): SafeHttpClient {
         const location = res.headers['location'];
         if (res.status >= 300 && res.status < 400 && location) {
           const next = checkUrl(new URL(location, url).toString());
-          // Never forward auth headers to a different host.
-          if (next.host !== url.host && current.headers) {
+          // Never forward credentials once the redirect crosses an origin boundary
+          // (scheme + host + port — e.g. an https→http downgrade on the same host
+          // counts as crossing, since the credential would now travel in cleartext).
+          if (next.origin !== url.origin && current.headers) {
+            const credentialNames = new Set((current.credentialHeaderNames ?? []).map((n) => n.toLowerCase()));
             const headers = Object.fromEntries(
-              Object.entries(current.headers).filter(([k]) => !/^(authorization|cookie|proxy-authorization)$/i.test(k)),
+              Object.entries(current.headers).filter(([k]) => !isSensitiveHeaderName(k) && !credentialNames.has(k.toLowerCase())),
             );
-            current = { ...current, headers };
+            current = { ...current, headers, credentialHeaderNames: [] };
           }
           url = next;
           // 303 (and historically 301/302 for POST) switch to GET without a body.

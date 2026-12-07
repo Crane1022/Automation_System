@@ -1,4 +1,5 @@
 import type { Credential, StickyNote, Workflow, WorkflowConnection, WorkflowDefinition, WorkflowNode } from '@widebed/shared';
+import { isSensitiveHeaderName, redactSecrets } from '@widebed/shared';
 import { DATE_FORMATS } from '@widebed/nodes';
 import { parseFormula, parsePath } from '@widebed/engine';
 
@@ -57,7 +58,13 @@ export function exportWorkflow(wf: Workflow, credentials: Credential[]): ExportF
     format: EXPORT_FORMAT,
     formatVersion: 1,
     exportedAt: new Date().toISOString(),
-    workflow: { name: wf.name, description: wf.description, tags: wf.tags, definition: wf.draftDefinition },
+    // A draft is saved before validation blocks anything (validation only blocks
+    // publish/run), so a sensitive header typed into a never-published draft could
+    // otherwise still leave the system in a downloaded export file. redactSecrets
+    // understands the {key,value} shape headers/query/body fields use, so it masks
+    // a header literally named e.g. "X-Auth-Token" without touching node id/type/
+    // position, the credentialId reference, or ordinary field values.
+    workflow: { name: wf.name, description: wf.description, tags: wf.tags, definition: redactSecrets(wf.draftDefinition) as WorkflowDefinition },
     credentials: credentials.filter((c) => used.has(c.credentialId)).map((c) => ({ credentialId: c.credentialId, name: c.name, provider: c.provider })),
   };
 }
@@ -548,7 +555,13 @@ function convertNode(n: N8nNode, timezone: string, warn: (m: string) => void, su
       const jsonBody = p.specifyBody === 'json';
       const fieldsBody = p.sendBody && !jsonBody && (!p.contentType || p.contentType === 'json');
       const body = p.sendBody && !fieldsBody ? (jsonBody ? cv(p.jsonBody ?? '{}', 'body') : JSON.stringify(Object.fromEntries(kv(p.bodyParameters?.parameters).map((x: any) => [x.key, x.value])))) : '';
-      const headers = kv(p.headerParameters?.parameters).filter((h: any) => !/^(authorization|proxy-authorization|cookie|x-api-key|api-key)$/i.test(h.key));
+      const allHeaders = kv(p.headerParameters?.parameters);
+      const headers = allHeaders.filter((h: any) => !isSensitiveHeaderName(h.key));
+      if (p.sendHeaders && headers.length !== allHeaders.length) {
+        const dropped = allHeaders.filter((h: any) => isSensitiveHeaderName(h.key)).map((h: any) => h.key);
+        warn(`${n.name}: the header${dropped.length > 1 ? 's' : ''} ${dropped.join(', ')} looked like an authentication key, so it was not imported as plain text. Create an “API key / token” connection and choose it in “Sign in with” instead.`);
+        needs();
+      }
       const auth = String(p.authentication ?? 'none');
       const keyAuth = auth === 'genericCredentialType' && /^(httpHeaderAuth|httpBearerAuth|httpQueryAuth)$/.test(String(p.genericAuthType ?? ''));
       let host = '';
