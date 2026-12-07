@@ -25,7 +25,11 @@ export function publicEventsRouter(ctx: AppContext) {
 
       const idempotencyKey = req.header('idempotency-key')?.slice(0, 200) || null;
       const receivedAt = new Date().toISOString();
-      const workflows = await ctx.repos.workflows.listActiveByEvent(eventName, 100);
+      // A department-scoped key only starts that department's workflows — the same
+      // "null watches all, otherwise must match" rule the "When a workflow fails" trigger uses.
+      const workflows = (await ctx.repos.workflows.listActiveByEvent(eventName, 100)).filter(
+        (wf) => source.department === null || source.department === wf.department,
+      );
       const started: { workflowId: string; executionId: string; deduplicated: boolean }[] = [];
       for (const wf of workflows) {
         const version = wf.publishedVersionId ? await ctx.repos.versions.get(wf.publishedVersionId) : null;

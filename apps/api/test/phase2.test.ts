@@ -366,4 +366,23 @@ describe('HTTP Event Trigger', () => {
     await request(app).post(`/api/credentials/${src.body.credential.credentialId}/rotate`).set(as('it'));
     expect((await send()).status).toBe(401);
   });
+
+  it('a department-scoped source key only starts that department’s workflows (Phase 0 P1 fix)', async () => {
+    const src = await request(app).post('/api/credentials/event-source').set(as('it')).send({ name: 'Sales PMS' });
+    const key = src.body.key;
+    await request(app).patch(`/api/credentials/${src.body.credential.credentialId}`).set(as('it')).send({ department: 'Sales' });
+
+    const def: WorkflowDefinition = { schemaVersion: 1, nodes: [n('ev', 'trigger.event', { eventName: 'scoped.event' })], connections: [] };
+    const salesWf = await workflow('sales', def, 'Sales listener', 'Sales');
+    const opsWf = await workflow('ops', def, 'Ops listener', 'Ops');
+    await request(app).post(`/api/workflows/${salesWf.id}/publish`).set(as('sales'));
+    await request(app).post(`/api/workflows/${salesWf.id}/activate`).set(as('sales'));
+    await request(app).post(`/api/workflows/${opsWf.id}/publish`).set(as('ops'));
+    await request(app).post(`/api/workflows/${opsWf.id}/activate`).set(as('ops'));
+
+    const res = await request(app).post('/events/scoped.event').set('Authorization', `Bearer ${key}`).send({});
+    expect(res.status).toBe(202);
+    expect(res.body.started).toHaveLength(1);
+    expect(res.body.started[0].workflowId).toBe(salesWf.id); // Ops's workflow must not start, even though it also listens for this event
+  });
 });

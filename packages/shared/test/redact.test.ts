@@ -51,6 +51,21 @@ describe('isSensitiveHeaderName — second-round Finding 1 (custom names not on 
   });
 });
 
+describe('isSensitiveHeaderName — Phase 0 Task 2 (abbreviated/qualifier-less names)', () => {
+  it('recognizes names the token classifier previously missed', () => {
+    const missed = [
+      'X-Service-Cred', // "cred" abbreviation, not "credential"/"credentials"
+      'X-Private-Value', // "private" alone, not paired with a "key" token
+    ];
+    for (const n of missed) expect.soft(isSensitiveHeaderName(n), n).toBe(true);
+  });
+
+  it('still does not flag ordinary headers after widening the token set', () => {
+    const safe = ['X-Idempotency-Key', 'X-Sort-Key', 'X-Author', 'X-Primary-Key', 'Content-Type', 'X-Request-Id'];
+    for (const n of safe) expect.soft(isSensitiveHeaderName(n), n).toBe(false);
+  });
+});
+
 describe('redactSecrets — nested keyValue (header-shaped) structures', () => {
   it('redacts the value of a {key,value} tuple whose key is a known sensitive header name', () => {
     const headers = [

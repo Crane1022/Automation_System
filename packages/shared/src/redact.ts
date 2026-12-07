@@ -41,7 +41,7 @@ const SENSITIVE_HEADER_SET = new Set(SENSITIVE_HEADER_NAMES);
  * check each whole token, so "X-Idempotency-Key" or "X-Author" don't false-positive
  * the way a bare substring search on "key"/"auth" would.
  */
-const SENSITIVE_NAME_TOKENS = new Set(['auth', 'authorization', 'authentication', 'token', 'secret', 'secrets', 'credential', 'credentials', 'password', 'passwd', 'session', 'signature', 'apikey']);
+const SENSITIVE_NAME_TOKENS = new Set(['auth', 'authorization', 'authentication', 'token', 'secret', 'secrets', 'credential', 'credentials', 'cred', 'creds', 'private', 'password', 'passwd', 'session', 'signature', 'apikey']);
 /** "key" alone is too broad (X-Idempotency-Key, X-Sort-Key aren't secrets) — only sensitive next to one of these. */
 const KEY_QUALIFIER_TOKENS = new Set(['api', 'access', 'secret', 'private', 'security', 'signing', 'auth', 'session']);
 
