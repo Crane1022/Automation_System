@@ -1,5 +1,6 @@
 import { FieldValue, Timestamp, type Firestore, type Query } from 'firebase-admin/firestore';
 import type { Credential, CustomStep, Execution, ExecutionStep, Workflow, WorkflowVersion } from '@widebed/shared';
+import { TERMINAL_STATUSES } from '@widebed/shared';
 import type { AuditLog, ExecutionFilter, Repositories, StoredExecution, WebhookEndpoint } from './types.js';
 
 /**
@@ -180,6 +181,16 @@ export function createFirestoreRepositories(db: Firestore, opts: { retentionDays
         return snap.exists ? toStoredExec(snap.data()) : null;
       },
       async update(id, p) { await C.executions.doc(id).update(fromStoredExec(p)); },
+      async finalizeIfNotTerminal(id, p) {
+        // A transaction: a crash-recovery sweep and the real worker finishing can't both win.
+        return db.runTransaction(async (tx) => {
+          const ref = C.executions.doc(id);
+          const snap = await tx.get(ref);
+          if (!snap.exists || TERMINAL_STATUSES.includes(snap.get('status'))) return false;
+          tx.update(ref, fromStoredExec(p) as any);
+          return true;
+        });
+      },
       async list(f, limit, cursor) {
         let q = applyExecFilter(C.executions, f).orderBy('createdAt', 'desc');
         if (cursor) {

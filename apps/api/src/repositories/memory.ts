@@ -1,4 +1,5 @@
 import type { Credential, CustomStep, Execution, ExecutionStep, Workflow, WorkflowVersion } from '@widebed/shared';
+import { TERMINAL_STATUSES } from '@widebed/shared';
 import type {
   AuditLog,
   ExecutionFilter,
@@ -102,6 +103,12 @@ export function createMemoryRepositories(): Repositories {
       },
       async get(id) { return executions.has(id) ? clone(executions.get(id)!) : null; },
       async update(id, p) { executions.set(id, { ...executions.get(id)!, ...clone(p) }); },
+      async finalizeIfNotTerminal(id, p) {
+        const e = executions.get(id);
+        if (!e || TERMINAL_STATUSES.includes(e.status)) return false;
+        executions.set(id, { ...e, ...clone(p) });
+        return true;
+      },
       async list(f, limit, cursor) {
         const all = [...executions.values()].filter((e) => matches(e, f)).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.executionId.localeCompare(a.executionId));
         const start = cursor ? all.findIndex((e) => e.executionId === cursor) + 1 : 0;

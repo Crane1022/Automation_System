@@ -131,6 +131,13 @@ export interface ExecutionsRepo {
   createIfAbsent(exec: StoredExecution): Promise<boolean>;
   get(id: string): Promise<StoredExecution | null>;
   update(id: string, patch: Partial<StoredExecution>): Promise<void>;
+  /**
+   * Applies `patch` only if the execution is not already in a terminal status (atomic —
+   * a Firestore transaction / conditional update, not read-then-write). Returns false if
+   * someone else had already finalized it first, so the caller can skip side effects
+   * (a second failure alert, a second "when workflow fails" run) for a finalization that lost.
+   */
+  finalizeIfNotTerminal(id: string, patch: Partial<StoredExecution>): Promise<boolean>;
   list(filter: ExecutionFilter, limit: number, cursor?: string): Promise<Page<Execution>>;
   count(filter: ExecutionFilter): Promise<number>;
   listByStatus(statuses: ExecutionStatus[], limit: number): Promise<StoredExecution[]>;

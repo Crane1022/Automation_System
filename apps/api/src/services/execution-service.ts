@@ -74,6 +74,7 @@ export interface ExecutionServiceDeps {
  */
 export class ExecutionService {
   private controllers = new Map<string, AbortController>();
+  private reconcileTimer: NodeJS.Timeout | undefined;
 
   constructor(private deps: ExecutionServiceDeps) {
     deps.bus.onCancelRequest((id) => this.controllers.get(id)?.abort(new Error('cancelled')));
@@ -89,6 +90,22 @@ export class ExecutionService {
       (id) => this.process(id),
       (id, reason) => this.handleLost(id, reason),
     );
+    // In-process mode has recoverInterrupted()/failAbandoned(); Redis mode needs its own
+    // sweep because a job can go missing (crash between the Firestore write and queue.add)
+    // without BullMQ ever calling handleLost().
+    if (this.deps.queue.mode === 'redis' && !this.reconcileTimer) {
+      this.reconcileTimer = setInterval(
+        () => void this.reconcileQueue().catch((err) => console.error('[reconcile]', (err as Error).message)),
+        5 * 60_000,
+      );
+      this.reconcileTimer.unref?.();
+    }
+  }
+
+  /** Stops the periodic Redis-mode reconciliation sweep started by startWorker(). */
+  stopWorker() {
+    clearInterval(this.reconcileTimer);
+    this.reconcileTimer = undefined;
   }
 
   /* ------------------------------------------------------------------ start */
@@ -259,6 +276,9 @@ export class ExecutionService {
       triggerItems: exec.triggerItems,
       initiatedBy: actorId,
       retryOf: exec.executionId,
+      // Deterministic on the source execution: concurrent or repeated Retry calls for the
+      // same failed/cancelled run all resolve to the one resulting execution, not a new one each time.
+      idempotencyKey: `retry:${exec.executionId}`,
     });
     return { executionId: res.executionId };
   }
@@ -287,6 +307,9 @@ export class ExecutionService {
       retryOf: exec.executionId,
       resumedFrom: exec.executionId,
       reuseJson: exec.resumeJson,
+      // Distinct prefix from retry's key: Resume and Retry of the same source execution
+      // are different operations and must not collide on the same deterministic id.
+      idempotencyKey: `resume:${exec.executionId}`,
     });
     return { executionId: res.executionId };
   }
@@ -308,11 +331,69 @@ export class ExecutionService {
     return n;
   }
 
+  /**
+   * Redis mode only: finds executions left "queued"/"running"/"waiting" whose BullMQ job
+   * is gone — most commonly a crash between the Firestore "queued" write and queue.add()
+   * in start(), which recoverInterrupted()/failAbandoned() (in-process only) and BullMQ's
+   * own stall detection (handleLost(), which needs a job to have existed) both miss.
+   *
+   * A missing job never proves the run is safe to replay — it may already have sent an
+   * email or made a booking elsewhere before the queue write failed — so this only ever
+   * marks a stale execution failed, never re-enqueues it. Genuinely active jobs (still
+   * known to the queue, or running in this very process) and anything still within its
+   * time budget are left alone. finalize()'s atomic CAS makes repeated or concurrent
+   * calls from multiple instances safe: at most one of them wins per execution.
+   *
+   * "Run another workflow" children are started with `noQueue: true` (runChildWorkflow()),
+   * so they never have a BullMQ job and their AbortController lives only in whichever
+   * instance is running their parent — a sibling instance's sweep must not mistake that
+   * for abandonment while the parent might still genuinely be running it. A child is only
+   * ever considered here once its parent has itself reached a terminal status (or no longer
+   * exists), at which point nothing will ever come back to finish it and it's safe to sweep.
+   *
+   * A single execution's lookup failing (e.g. a transient Redis hiccup) is logged and
+   * skipped, not allowed to abort the rest of the sweep.
+   */
+  async reconcileQueue(now = Date.now()): Promise<{ checked: number; recovered: number }> {
+    if (this.deps.queue.mode !== 'redis') return { checked: 0, recovered: 0 };
+    const open = await this.deps.repos.executions.listByStatus(['queued', 'running', 'waiting'], 500);
+    let recovered = 0;
+    for (const e of open) {
+      try {
+        if (this.controllers.has(e.executionId)) continue; // genuinely running right here
+        const since = Date.parse(e.startedAt ?? e.createdAt);
+        if (!Number.isFinite(since) || now - since <= this.deps.timeoutMs + 120_000) continue; // still within its time budget
+        if (e.parentExecutionId) {
+          const parent = await this.deps.repos.executions.get(e.parentExecutionId);
+          if (parent && !TERMINAL_STATUSES.includes(parent.status)) continue; // parent may still be running it, elsewhere
+        }
+        if (await this.deps.queue.has(e.executionId)) continue; // the queue still knows about it
+        const won = await this.finalize(
+          e.executionId,
+          'failed',
+          'Marked failed by reconciliation: its queue job was missing and the run was stale. Use Retry if it is safe to run again.',
+          e.startedAt,
+          e.stepCount,
+        );
+        if (won) recovered++;
+      } catch (err) {
+        console.error(`[reconcile] could not check execution ${e.executionId}:`, (err as Error).message);
+      }
+    }
+    if (recovered) console.log(`[reconcile] checked ${open.length} open execution(s), recovered ${recovered} stale one(s) with no queue job`);
+    return { checked: open.length, recovered };
+  }
+
   /** BullMQ reports a job that failed outside our code (e.g. the worker process died). */
   async handleLost(executionId: string, reason: string) {
     const e = await this.deps.repos.executions.get(executionId);
     if (!e || TERMINAL_STATUSES.includes(e.status)) return;
-    await this.finalize(executionId, 'failed', `The worker stopped during the run (${reason || 'unknown reason'})`, e.startedAt, e.stepCount);
+    const won = await this.finalize(executionId, 'failed', `The worker stopped during the run (${reason || 'unknown reason'})`, e.startedAt, e.stepCount);
+    // Defense in depth for a false stall: if this process is still actually running the
+    // execution (lock renewal was merely late, not a real crash), stop it now that the
+    // stored status is final, instead of letting it keep going and do further work
+    // against an execution the store already considers failed.
+    if (won) this.controllers.get(executionId)?.abort(new Error('lost'));
   }
 
   /* ------------------------------------------------------------------ run */
@@ -326,15 +407,32 @@ export class ExecutionService {
     this.emit({ type: 'execution.status', executionId: id, status });
   }
 
-  private async finalize(id: string, status: 'success' | 'failed' | 'cancelled', errorSummary: string | null, startedAt: string | null, stepCount?: number, summary?: string) {
+  /**
+   * Moves an execution to a terminal status exactly once. Uses an atomic conditional
+   * update (Firestore transaction / in-memory CAS, never read-then-write) so that if
+   * two code paths race to finalize the same execution — e.g. the real run finishing
+   * while handleLost() thinks it stalled — only one of them actually changes the stored
+   * status, and only that one fires the failure alert / "when workflow fails" workflows.
+   * Returns false when another finalize already won (the execution was already terminal).
+   */
+  private async finalize(id: string, status: 'success' | 'failed' | 'cancelled', errorSummary: string | null, startedAt: string | null, stepCount?: number, summary?: string): Promise<boolean> {
     const completedAt = nowIso();
     const duration = startedAt ? Date.parse(completedAt) - Date.parse(startedAt) : 0;
     // A plain sentence for the run history; runs that end without step data get one from the error alone.
     const plain = summary ?? summarizeRun({ status, errorSummary, steps: [] });
-    await this.deps.repos.executions.update(id, { status, errorSummary, summary: plain, completedAt, duration, ...(stepCount !== undefined ? { stepCount } : {}) });
+    const won = await this.deps.repos.executions.finalizeIfNotTerminal(id, {
+      status,
+      errorSummary,
+      summary: plain,
+      completedAt,
+      duration,
+      ...(stepCount !== undefined ? { stepCount } : {}),
+    });
+    if (!won) return false;
     this.emit({ type: 'execution.status', executionId: id, status, errorSummary, duration });
     if (status === 'failed' && this.failureHook) void this.failureHook(id).catch(() => undefined);
     if (status === 'failed') void this.startErrorWorkflows(id).catch((err) => console.error('[error workflows]', (err as Error).message));
+    return true;
   }
 
   /**

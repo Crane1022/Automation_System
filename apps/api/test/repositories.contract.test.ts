@@ -63,6 +63,49 @@ for (const [name, make] of targets) {
       expect((await r.executions.get(e.executionId))!.triggerItems).toEqual(e.triggerItems);
     });
 
+    it('finalizeIfNotTerminal: exactly one of two concurrent, different-outcome calls wins, and the stored terminal state cannot then be overwritten', async () => {
+      const r = await make();
+      const id = `race_${suffix}`;
+      await r.executions.createIfAbsent(exe('race', { executionId: id, status: 'running', completedAt: null, duration: null, errorSummary: null }));
+
+      const [wonSuccess, wonFailed] = await Promise.all([
+        r.executions.finalizeIfNotTerminal(id, { status: 'success', errorSummary: null, completedAt: '2026-01-01T00:00:01.000Z', duration: 1 }),
+        r.executions.finalizeIfNotTerminal(id, { status: 'failed', errorSummary: 'boom', completedAt: '2026-01-01T00:00:01.000Z', duration: 1 }),
+      ]);
+      // Exactly one attempt wins — never both, never neither.
+      expect([wonSuccess, wonFailed].filter(Boolean)).toHaveLength(1);
+
+      const after = await r.executions.get(id);
+      if (wonSuccess) {
+        expect(after!.status).toBe('success');
+        expect(after!.errorSummary).toBeNull();
+      } else {
+        expect(after!.status).toBe('failed');
+        expect(after!.errorSummary).toBe('boom');
+      }
+
+      // The stored terminal state cannot be overwritten by a further attempt with a different outcome...
+      const thirdOutcome = after!.status === 'success' ? 'failed' : 'success';
+      expect(await r.executions.finalizeIfNotTerminal(id, { status: thirdOutcome, errorSummary: 'late' })).toBe(false);
+      expect((await r.executions.get(id))!.status).toBe(after!.status); // unchanged
+
+      // ...and a repeated call with the SAME outcome that already won also returns false (not re-applied).
+      expect(await r.executions.finalizeIfNotTerminal(id, { status: after!.status, errorSummary: after!.errorSummary })).toBe(false);
+    });
+
+    it('finalizeIfNotTerminal: a fresh (non-terminal) execution can be finalized exactly once', async () => {
+      const r = await make();
+      const id = `finalize_once_${suffix}`;
+      await r.executions.createIfAbsent(exe('finalize_once', { executionId: id, status: 'running', completedAt: null, duration: null, errorSummary: null }));
+
+      expect(await r.executions.finalizeIfNotTerminal(id, { status: 'success', errorSummary: null, completedAt: '2026-01-01T00:00:01.000Z', duration: 5 })).toBe(true);
+      expect((await r.executions.get(id))!.status).toBe('success');
+      // Repeated finalization attempts after the first all return false.
+      expect(await r.executions.finalizeIfNotTerminal(id, { status: 'failed', errorSummary: 'too late' })).toBe(false);
+      expect((await r.executions.get(id))!.status).toBe('success');
+      expect((await r.executions.get(id))!.errorSummary).toBeNull();
+    });
+
     it('filters and paginates executions newest first', async () => {
       const r = await make();
       const wid = `page_${suffix}`;

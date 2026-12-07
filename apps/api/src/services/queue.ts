@@ -12,6 +12,8 @@ export interface ExecutionQueue {
   add(executionId: string): Promise<void>;
   /** Removes a job that has not started yet. Returns true if it was removed. */
   remove(executionId: string): Promise<boolean>;
+  /** True if the queue still has (or is running) a job for this execution. */
+  has(executionId: string): Promise<boolean>;
   stats(): Promise<{ waiting: number; active: number; concurrency: number | null }>;
   /** Starts consuming jobs in this process (worker role). */
   startProcessing(handler: (executionId: string) => Promise<void>, onLost?: (executionId: string, reason: string) => Promise<void>): void;
@@ -59,6 +61,10 @@ export class InProcessQueue implements ExecutionQueue {
 
   async stats() {
     return { waiting: this.waiting.length, active: this.active.size, concurrency: this.concurrency };
+  }
+
+  async has(id: string) {
+    return this.waiting.includes(id) || this.active.has(id);
   }
 
   startProcessing(handler: (id: string) => Promise<void>) {
@@ -135,6 +141,10 @@ export class BullExecutionQueue implements ExecutionQueue {
   async stats() {
     const c = await withTimeout(this.queue.getJobCounts('waiting', 'active', 'delayed'), 2000);
     return { waiting: (c.waiting ?? 0) + (c.delayed ?? 0), active: c.active ?? 0, concurrency: this.worker ? this.concurrency : null };
+  }
+
+  async has(id: string) {
+    return (await withTimeout(this.queue.getJob(id))) != null;
   }
 
   startProcessing(handler: (id: string) => Promise<void>, onLost?: (id: string, reason: string) => Promise<void>) {

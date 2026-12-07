@@ -150,6 +150,7 @@ export function buildContext(config: Config, repos: Repositories, verifier: Toke
     },
     startedAt: Date.now(),
     async shutdown() {
+      executions.stopWorker();
       await Promise.allSettled([queue.close(), agentQueue.close(), scheduler.close(), browser?.shutdown()]);
       await bus.close();
     },
