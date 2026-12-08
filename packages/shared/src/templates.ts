@@ -7,6 +7,8 @@
  * `credentialId: null`, and the user picks one after creating the workflow.
  */
 import type { WorkflowDefinition, WorkflowNode } from './workflow.js';
+import type { NodeDescriptor } from './nodes.js';
+import { credentialFields } from './nodes.js';
 
 export const TEMPLATE_CATEGORIES = ['Widebed PMS', 'Guests', 'Bookings', 'Tenants & owners', 'Team', 'Email', 'AI', 'Custom'] as const;
 export type TemplateCategory = (typeof TEMPLATE_CATEGORIES)[number];
@@ -764,11 +766,23 @@ export const BUILT_IN_TEMPLATES: WorkflowTemplate[] = [
   }),
 ];
 
-/** Copy of a definition that is safe to store as a template: no chosen connections, no run data. */
-export function templateSafeDefinition(def: WorkflowDefinition): WorkflowDefinition {
+/**
+ * Copy of a definition that is safe to store as a template: no chosen connections, no run data.
+ *
+ * A node's connection isn't only its top-level `credentialId` — some node types (e.g. the AI Chatbot's
+ * "Google account", the HTTP Request node's "Sign in with") store a second connection id in a plain
+ * config field, declared on the node's descriptor as `{ type: 'credential' }`. Clearing only
+ * `credentialId` left that second id in the stored template, readable by `GET /templates` to every
+ * caller (not just the creator) — `descriptorOf` (the registry isn't reachable from this shared
+ * package) is how the caller supplies those per-node-type field names.
+ */
+export function templateSafeDefinition(def: WorkflowDefinition, descriptorOf: (type: string) => NodeDescriptor | undefined): WorkflowDefinition {
   const copy: WorkflowDefinition = JSON.parse(JSON.stringify(def));
   for (const node of copy.nodes) {
     if ('credentialId' in node) node.credentialId = null;
+    for (const f of credentialFields(descriptorOf(node.type))) {
+      if (node.config && f.key in node.config) node.config[f.key] = '';
+    }
   }
   return copy;
 }

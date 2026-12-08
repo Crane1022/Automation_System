@@ -261,6 +261,20 @@ async function saveEdit() {
     toastError(err);
   }
 }
+async function toggleDisabled(c: Credential) {
+  const disabling = c.status !== 'disabled';
+  if (disabling && !confirm(`Disable “${c.name}”? Workflows and AI employees using it will be blocked until you re-enable it.`)) return;
+  busy.value = c.credentialId;
+  try {
+    await api(`/credentials/${c.credentialId}/${disabling ? 'disable' : 'enable'}`, { method: 'POST' });
+    toast(disabling ? 'Connection disabled' : 'Connection re-enabled', 'success');
+    store.load(true);
+  } catch (err) {
+    toastError(err);
+  } finally {
+    busy.value = null;
+  }
+}
 async function remove(c: Credential) {
   if (!confirm(`Delete “${c.name}”? Workflows using it will fail until you choose another connection.`)) return;
   try {
@@ -319,7 +333,7 @@ onMounted(async () => {
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-2">
               <span class="font-medium">{{ c.name }}</span>
-              <StatusBadge :status="c.status === 'connected' ? 'active' : c.status === 'error' ? 'failed' : 'pending'" />
+              <StatusBadge :status="c.status === 'connected' ? 'active' : c.status === 'error' ? 'failed' : c.status === 'disabled' ? 'disabled' : 'pending'" />
               <span class="chip">{{ c.department ?? 'All departments' }}</span>
             </div>
             <div class="text-[12px] text-subtle mt-0.5 truncate">
@@ -344,6 +358,7 @@ onMounted(async () => {
             <button v-if="c.provider === 'website_login'" class="btn-ghost h-7 text-[12px]" @click="openSite(c)">Edit</button>
             <button v-if="c.provider === 'api_key'" class="btn-ghost h-7 text-[12px]" @click="openKey(c)">Edit</button>
             <button v-if="c.provider === 'event_source'" class="btn-ghost h-7 text-[12px]" @click="rotate(c)">New key</button>
+            <button class="btn-ghost h-7 text-[12px]" :disabled="busy === c.credentialId" @click="toggleDisabled(c)">{{ c.status === 'disabled' ? 'Enable' : 'Disable' }}</button>
             <button class="btn-ghost h-7 text-[12px] text-bad hover:bg-bad-soft" aria-label="Delete" @click="remove(c)"><Trash2 class="size-3.5" /></button>
           </div>
         </li>

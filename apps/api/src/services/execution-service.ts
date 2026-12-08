@@ -8,7 +8,7 @@ import type {
   Workflow,
   WorkflowDefinition,
 } from '@widebed/shared';
-import { MAX_SUBWORKFLOW_DEPTH, TERMINAL_STATUSES, WORKFLOW_FAILED_EVENT, WORKFLOW_SCHEMA_VERSION, customStepVisible, redactSecrets, searchTokensOf, summarizeRun, explainError } from '@widebed/shared';
+import { MAX_SUBWORKFLOW_DEPTH, TERMINAL_STATUSES, WORKFLOW_FAILED_EVENT, WORKFLOW_SCHEMA_VERSION, customStepVisible, redactSecrets, redactUrlQuery, searchTokensOf, summarizeRun, explainError } from '@widebed/shared';
 import type { RunSummaryStep } from '@widebed/shared';
 import type { RunResult } from '@widebed/engine';
 import { readFileContent } from './text-extract.js';
@@ -561,6 +561,19 @@ export class ExecutionService {
     const runner = this.agentRunner;
     const safe = exec.safeTest ?? null;
     let answered = false;
+    // F2: record that a credential was used by this execution, once per credential per run.
+    const usageRecorded = new Set<string>();
+    const trackUsage = <T>(credentialId: string, p: Promise<T>): Promise<T> =>
+      p.then(
+        (v) => {
+          self.recordCredentialUsage(usageRecorded, credentialId, exec, dept, true);
+          return v;
+        },
+        (err) => {
+          self.recordCredentialUsage(usageRecorded, credentialId, exec, dept, false);
+          throw err;
+        },
+      );
     return {
       // Safe test: the AI Agent may look things up but never act.
       agent: runner ? (req) => runner(exec, safe ? { ...req, allowActions: false } : req) : undefined,
@@ -570,14 +583,14 @@ export class ExecutionService {
       runWorkflow: (workflowId, items, signal) => self.runChildWorkflow(exec, workflowId, items, signal),
       readFile: async (file, want) => readFileContent({ ...file, data: Buffer.from(file.data) }, want),
       firestore: credentials ? async (id) => {
-        const access = await credentials.firestoreAccess(id, dept);
+        const access = await trackUsage(id, credentials.firestoreAccess(id, dept));
         return safe ? safeTestFirestore(access) : access;
       } : undefined,
-      googleToken: credentials ? (id) => credentials.googleToken(id, dept) : undefined,
-      ai: credentials ? (id, req) => credentials.ai(id, dept, req) : undefined,
-      aiImage: credentials ? (id, req) => credentials.aiImage(id, dept, req) : undefined,
+      googleToken: credentials ? (id) => trackUsage(id, credentials.googleToken(id, dept)) : undefined,
+      ai: credentials ? (id, req) => trackUsage(id, credentials.ai(id, dept, req)) : undefined,
+      aiImage: credentials ? (id, req) => trackUsage(id, credentials.aiImage(id, dept, req)) : undefined,
       files: this.deps.files ? this.deps.files.accessFor(exec.workflowId, exec.executionId) : undefined,
-      apiKey: credentials ? (id) => credentials.apiKey(id, dept) : undefined,
+      apiKey: credentials ? (id) => trackUsage(id, credentials.apiKey(id, dept)) : undefined,
       chatMemory: chatMemoryFor(this.deps.repos, exec.workflowId),
       // Team steps: only ones shared with everyone or with this workflow's team.
       customStep: async (stepId) => {
@@ -601,6 +614,23 @@ export class ExecutionService {
         await this.setStatus(exec.executionId, 'running');
       },
     };
+  }
+
+  /** F2: best-effort, fire-and-forget usage record — never blocks or fails the node that used the credential. */
+  private recordCredentialUsage(seen: Set<string>, credentialId: string, exec: StoredExecution, department: string | null, success: boolean) {
+    if (seen.has(credentialId)) return;
+    seen.add(credentialId);
+    void this.deps.repos.credentialUsage
+      .record({
+        usageId: newId('cu'),
+        credentialId,
+        workflowId: exec.workflowId,
+        executionId: exec.executionId,
+        department,
+        success,
+        createdAt: nowIso(),
+      })
+      .catch((err) => console.error('[credential usage]', (err as Error).message));
   }
 
   /** Queue worker: runs one execution end-to-end. */
@@ -764,7 +794,9 @@ export function safeTestHttp(http: SafeHttpClient): SafeHttpClient {
         statusText: 'OK (safe test)',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ safeTest: `Not sent: safe test mode skipped this ${method} request.` }),
-        url: req.url,
+        // Defensive: the HTTP Request node doesn't echo this back into step output today, but the
+        // URL can carry a secret query param (e.g. "?api_key=..."), so it's never worth returning raw.
+        url: redactUrlQuery(req.url),
       };
     },
   };

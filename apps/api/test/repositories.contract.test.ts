@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Workflow } from '@widebed/shared';
+import type { Credential, Workflow } from '@widebed/shared';
 import { emptyDefinition } from '@widebed/shared';
 import { createMemoryRepositories } from '../src/repositories/memory.js';
 import type { Repositories, StoredExecution } from '../src/repositories/types.js';
@@ -31,6 +31,11 @@ const wf = (id: string, extra: Partial<Workflow> = {}): Workflow => ({
   workflowId: `${id}_${suffix}`, name: id, description: '', folderId: null, ownerId: 'u1', department: 'Ops',
   status: 'inactive', tags: [], sharedWith: [], draftDefinition: emptyDefinition(), publishedVersion: null,
   publishedVersionId: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), publishedAt: null, ...extra,
+});
+const cred = (id: string, extra: Partial<Credential> = {}): Credential => ({
+  credentialId: `${id}_${suffix}`, name: `${id}_${suffix}`, provider: 'event_source', ownerId: 'u1', department: null,
+  status: 'connected', details: {}, encryptedSecretReference: 'x', lastTestedAt: null, lastTestResult: null,
+  createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ...extra,
 });
 const exe = (id: string, extra: Partial<StoredExecution> = {}): StoredExecution => ({
   executionId: `${id}_${suffix}`, workflowId: `w_${suffix}`, workflowName: 'W', department: 'Ops', workflowVersion: 1, workflowVersionId: 'v',
@@ -150,6 +155,39 @@ for (const [name, make] of targets) {
       expect((await r.templates.list(500)).some((x) => x.templateId === t.templateId && x.definition.nodes.length === 1)).toBe(true);
       await r.templates.delete(t.templateId);
       expect(await r.templates.get(t.templateId)).toBeNull();
+    });
+
+    it('paginates credentials in deterministic (name) order, with no page larger than its limit', async () => {
+      const r = await make();
+      const ids = [0, 1, 2, 3, 4].map((i) => `credpage${i}_${suffix}`);
+      for (let i = 0; i < 5; i++) await r.credentials.create(cred(`credpage${i}`));
+
+      // Page through with a limit well under the total, collecting only the credentials this test made —
+      // `list` has no filter, so a shared emulator could have other rows around it.
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      for (let guard = 0; guard < 20; guard++) {
+        const page = await r.credentials.list(2, cursor);
+        expect(page.items.length).toBeLessThanOrEqual(2);
+        for (const c of page.items) if (ids.includes(c.credentialId)) seen.push(c.credentialId);
+        if (!page.nextCursor) break;
+        cursor = page.nextCursor;
+        expect(guard).toBeLessThan(19); // guards against an infinite loop if nextCursor ever stopped advancing
+      }
+      // Every credential appears exactly once, in name order, never skipped or duplicated across a cursor boundary.
+      expect(seen).toEqual(ids);
+    });
+
+    it('Phase 2 F7 — createWithSecret / updateWithSecret land the credential row and its encrypted secret together', async () => {
+      const r = await make();
+      const c = cred('credatomic', { details: { note: 'v1' } });
+      await r.credentials.createWithSecret(c, 'enc-v1');
+      expect((await r.credentials.get(c.credentialId))?.details).toEqual({ note: 'v1' });
+      expect(await r.credentialSecrets.get(c.credentialId)).toBe('enc-v1');
+
+      await r.credentials.updateWithSecret(c.credentialId, { details: { note: 'v2' } }, 'enc-v2');
+      expect((await r.credentials.get(c.credentialId))?.details).toEqual({ note: 'v2' });
+      expect(await r.credentialSecrets.get(c.credentialId)).toBe('enc-v2');
     });
   });
 }

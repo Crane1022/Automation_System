@@ -105,9 +105,10 @@ export function executionsRouter(ctx: AppContext) {
   }));
 
   r.post('/:id/cancel', ah(async (req, res) => {
+    // load() already enforces canViewExecution (department/owner scoping) before returning the
+    // execution, so there is nothing left to re-check here that wouldn't already be guaranteed true.
     const e = await load(req);
     const user = req.user!;
-    if (e.initiatedBy !== user.uid && !hasPermission(user, 'execution.viewDepartment')) throw forbidden();
     const result = await ctx.executions.cancel(e.executionId);
     await ctx.audit({ actorId: user.uid, action: 'execution.cancel', resourceType: 'execution', resourceId: e.executionId });
     res.json({ ok: true, ...result });

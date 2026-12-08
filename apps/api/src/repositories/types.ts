@@ -82,6 +82,17 @@ export interface AuditLog {
   metadata: Record<string, unknown>;
 }
 
+/** One credential's use in one execution — never the secret itself, only that it was used. */
+export interface CredentialUsage {
+  usageId: string;
+  credentialId: string;
+  workflowId: string;
+  executionId: string;
+  department: string | null;
+  success: boolean;
+  createdAt: string;
+}
+
 export interface ExecutionFilter {
   workflowId?: string;
   status?: ExecutionStatus;
@@ -336,10 +347,18 @@ export interface WebhooksRepo {
 
 export interface CredentialsRepo {
   get(id: string): Promise<Credential | null>;
-  list(limit: number): Promise<Credential[]>;
+  /** Deterministic order (by name, tie-broken by id) so a cursor never skips or repeats a row. */
+  list(limit: number, cursor?: string): Promise<Page<Credential>>;
   create(c: Credential): Promise<void>;
   update(id: string, patch: Partial<Credential>): Promise<void>;
   delete(id: string): Promise<void>;
+  /**
+   * F7: the credential row and its encrypted secret, written together — never one without the other.
+   * Use for every create that also stores a secret, instead of a separate `create` + `credentialSecrets.set`.
+   */
+  createWithSecret(c: Credential, encryptedSecret: string): Promise<void>;
+  /** F7: same guarantee as `createWithSecret`, for an existing credential's metadata + secret replacement. */
+  updateWithSecret(id: string, patch: Partial<Credential>, encryptedSecret: string): Promise<void>;
 }
 
 /** Encrypted secrets, kept in a separate collection from the metadata. */
@@ -352,6 +371,12 @@ export interface CredentialSecretsRepo {
 export interface AuditRepo {
   add(log: AuditLog): Promise<void>;
   list(limit: number, cursor?: string): Promise<Page<AuditLog>>;
+}
+
+export interface CredentialUsageRepo {
+  record(u: CredentialUsage): Promise<void>;
+  /** Newest first. */
+  listForCredential(credentialId: string, limit: number, cursor?: string): Promise<Page<CredentialUsage>>;
 }
 
 export interface Repositories {
@@ -379,6 +404,7 @@ export interface Repositories {
   audit: AuditRepo;
   credentials: CredentialsRepo;
   credentialSecrets: CredentialSecretsRepo;
+  credentialUsage: CredentialUsageRepo;
   /** Cheap round-trip used by health checks. */
   ping(): Promise<void>;
 }

@@ -16,7 +16,7 @@ export interface ConnectionChoice {
   credentialId: string;
   name: string;
   provider: string;
-  status: 'connected' | 'error' | 'pending';
+  status: 'connected' | 'error' | 'pending' | 'disabled';
   /** e.g. the Gmail address or Firebase project, to tell connections apart. */
   detail?: string;
 }
@@ -60,7 +60,7 @@ export function connectionGroups(
         missing: [],
         signedOut: [],
         unknown: [],
-        fillWith: connections.filter((c) => c.provider === provider && c.status !== 'error'),
+        fillWith: connections.filter((c) => c.provider === provider && c.status !== 'error' && c.status !== 'disabled'),
       };
       groups.set(provider, g);
     }
@@ -68,7 +68,7 @@ export function connectionGroups(
     const id = n.credentialId?.trim();
     if (!id) g.missing.push({ nodeId: n.id, name: n.name });
     else if (!byId.has(id)) g.unknown.push({ nodeId: n.id, name: n.name });
-    else if (byId.get(id)!.status === 'error') g.signedOut.push({ nodeId: n.id, name: n.name, connection: byId.get(id)!.name });
+    else if (byId.get(id)!.status === 'error' || byId.get(id)!.status === 'disabled') g.signedOut.push({ nodeId: n.id, name: n.name, connection: byId.get(id)!.name });
   }
   return [...groups.values()];
 }

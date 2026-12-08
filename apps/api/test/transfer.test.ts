@@ -347,4 +347,36 @@ describe('Templates', () => {
     expect((await request(app).delete(`/api/templates/${saved.body.templateId}`).set(as('ops'))).status).toBe(204);
     expect((await request(app).post('/api/templates').set(as('ops')).send({ workflowId: 'nope', name: 'x' })).status).toBe(404);
   });
+
+  it('Phase 2 F12 — also clears a connection stored in a config field, not just the node\'s own credentialId', async () => {
+    // ai.chatbot keeps a second connection (the Google account for its look-ups) in config.googleConnection,
+    // declared on its descriptor as a { type: 'credential' } field — templateSafeDefinition used to only
+    // null the top-level credentialId, leaving this one in the stored template for every caller to read.
+    const base = { department: null, ownerId: 'boss', status: 'connected' as const, details: {}, encryptedSecretReference: 'x', lastTestedAt: null, lastTestResult: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    await repos.credentials.create({ credentialId: 'cred_ai_real_f12', name: 'AI key', provider: 'ai_provider', ...base } as any);
+    await repos.credentials.create({ credentialId: 'cred_google_real_f12', name: 'Google inbox', provider: 'google_oauth', ...base } as any);
+    const created = await request(app).post('/api/workflows').set(as('ops')).send({ name: 'Chatbot flow' });
+    const id = created.body.workflowId;
+    const definition = {
+      schemaVersion: 1,
+      nodes: [
+        { id: 't', type: 'trigger.manual', name: 'Start', position: { x: 0, y: 0 }, config: {} },
+        { id: 'b', type: 'ai.chatbot', name: 'Bot', position: { x: 200, y: 0 }, config: { message: 'hi', instructions: 'be nice', googleConnection: 'cred_google_real_f12', lookups: [] }, credentialId: 'cred_ai_real_f12' },
+      ],
+      connections: [{ id: 'c', source: 't', sourceHandle: 'main', target: 'b', targetHandle: 'main' }],
+    };
+    const draftRes = await request(app).put(`/api/workflows/${id}/draft`).set(as('ops')).send({ definition });
+    expect(draftRes.status).toBe(200);
+    const saved = await request(app).post('/api/templates').set(as('ops')).send({ workflowId: id, name: 'Chatbot tpl', category: 'AI' });
+    expect(saved.status).toBe(201);
+    const botNode = saved.body.definition.nodes.find((n: any) => n.id === 'b');
+    expect(botNode.credentialId).toBeNull();
+    expect(botNode.config.googleConnection).toBe('');
+    expect(botNode.config.instructions).toBe('be nice'); // unrelated config survives
+
+    // The leak would otherwise be readable by any caller of GET /templates, not just the creator.
+    const list = await request(app).get('/api/templates').set(as('boss'));
+    const fetched = list.body.saved.find((t: any) => t.templateId === saved.body.templateId);
+    expect(JSON.stringify(fetched)).not.toMatch(/cred_google_real_f12|cred_ai_real_f12/);
+  });
 });

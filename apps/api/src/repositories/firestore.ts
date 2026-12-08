@@ -1,7 +1,7 @@
 import { FieldValue, Timestamp, type Firestore, type Query } from 'firebase-admin/firestore';
 import type { Credential, CustomStep, Execution, ExecutionStep, Workflow, WorkflowVersion } from '@widebed/shared';
 import { TERMINAL_STATUSES } from '@widebed/shared';
-import type { AuditLog, ExecutionFilter, Repositories, StoredExecution, WebhookEndpoint } from './types.js';
+import type { AuditLog, CredentialUsage, ExecutionFilter, Repositories, StoredExecution, WebhookEndpoint } from './types.js';
 
 /**
  * Firestore implementation.
@@ -50,6 +50,9 @@ export function createFirestoreRepositories(db: Firestore, opts: { retentionDays
     customSteps: db.collection('customSteps'),
     credentials: db.collection('credentials'),
     secrets: db.collection('credentialSecrets'),
+    // Needs a composite index: credentialId (Ascending), createdAt (Descending) — same pattern as
+    // the other collections here that filter on one field and order by another.
+    credentialUsage: db.collection('credentialUsage'),
   };
 
   const writeChunks = async (ref: FirebaseFirestore.DocumentReference, chunks: { index: number }[]) => {
@@ -518,10 +521,33 @@ export function createFirestoreRepositories(db: Firestore, opts: { retentionDays
 
     credentials: {
       async get(id) { return data<Credential>(await C.credentials.doc(id).get()); },
-      async list(limit) { return (await C.credentials.orderBy('name').limit(limit).get()).docs.map((d) => d.data() as Credential); },
+      async list(limit, cursor) {
+        // orderBy('name') ties are broken by passing a document snapshot to startAfter, which Firestore
+        // orders by __name__ (doc id) after the explicit field — same pattern as audit.list below.
+        let q = C.credentials.orderBy('name');
+        if (cursor) {
+          const cur = await C.credentials.doc(cursor).get();
+          if (cur.exists) q = q.startAfter(cur);
+        }
+        const snap = await q.limit(limit + 1).get();
+        const docs = snap.docs.slice(0, limit);
+        return { items: docs.map((d) => d.data() as Credential), nextCursor: snap.docs.length > limit ? docs[docs.length - 1].id : null };
+      },
       async create(c) { await C.credentials.doc(c.credentialId).create(c); },
       async update(id, p) { await C.credentials.doc(id).update(p); },
       async delete(id) { await C.credentials.doc(id).delete(); },
+      async createWithSecret(c, encryptedSecret) {
+        const batch = db.batch();
+        batch.create(C.secrets.doc(c.credentialId), { encrypted: encryptedSecret, updatedAt: new Date().toISOString() });
+        batch.create(C.credentials.doc(c.credentialId), c);
+        await batch.commit();
+      },
+      async updateWithSecret(id, p, encryptedSecret) {
+        const batch = db.batch();
+        batch.set(C.secrets.doc(id), { encrypted: encryptedSecret, updatedAt: new Date().toISOString() });
+        batch.update(C.credentials.doc(id), p);
+        await batch.commit();
+      },
     },
     credentialSecrets: {
       async get(id) { return (await C.secrets.doc(id).get()).data()?.encrypted ?? null; },
@@ -542,6 +568,19 @@ export function createFirestoreRepositories(db: Firestore, opts: { retentionDays
           items: docs.map((d) => { const { createdAtServer: _c, ...rest } = d.data(); return rest as AuditLog; }),
           nextCursor: snap.docs.length > limit ? docs[docs.length - 1].id : null,
         };
+      },
+    },
+    credentialUsage: {
+      async record(u) { await C.credentialUsage.doc(u.usageId).set(u); },
+      async listForCredential(credentialId, limit, cursor) {
+        let q = C.credentialUsage.where('credentialId', '==', credentialId).orderBy('createdAt', 'desc');
+        if (cursor) {
+          const cur = await C.credentialUsage.doc(cursor).get();
+          if (cur.exists) q = q.startAfter(cur);
+        }
+        const snap = await q.limit(limit + 1).get();
+        const docs = snap.docs.slice(0, limit);
+        return { items: docs.map((d) => d.data() as CredentialUsage), nextCursor: snap.docs.length > limit ? docs[docs.length - 1].id : null };
       },
     },
   };

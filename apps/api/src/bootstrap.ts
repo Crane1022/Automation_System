@@ -20,6 +20,7 @@ import { AI_SCHEDULE_PREFIX, AgentTaskService } from './assistant/tasks.js';
 import { NotificationService } from './services/notifications.js';
 import { ApprovalService } from './assistant/approvals.js';
 import { BrowserSessions, playwrightLauncher, type BrowserLauncher } from './assistant/browser.js';
+import { newId, nowIso } from './lib/ids.js';
 
 export interface BuildOptions {
   directory?: UserDirectory | null;
@@ -89,13 +90,32 @@ export function buildContext(config: Config, repos: Repositories, verifier: Toke
     const owner = wf ? await repos.users.get(wf.ownerId) : null;
     if (!owner || owner.status !== 'active') throw new Error('The workflow’s owner is not an active user, so the AI Agent cannot act for them');
     let agentId: string | undefined;
+    let found: Awaited<ReturnType<typeof assistant.agents.listAll>>[number] | undefined;
     if (req.agent) {
       const want = req.agent.toLowerCase();
-      const found = (await assistant.agents.listAll()).find((a) => a.agentId === req.agent || a.name.toLowerCase() === want);
+      found = (await assistant.agents.listAll()).find((a) => a.agentId === req.agent || a.name.toLowerCase() === want);
       if (!found) throw new Error(`There is no AI employee called “${req.agent}” (check the name on the AI Staff page)`);
       agentId = found.agentId;
     }
-    return assistant.runHeadless(owner, { ...req, agentId });
+    // F2: an AI Agent step's own model credential is as much "used by this execution" as any
+    // node's connection, even though the call itself happens deep inside the assistant engine
+    // rather than through one of execution-service's node-service closures — so it is recorded
+    // the same way, here at the one place that resolves both the execution and the credential.
+    const creditedCredentialId = found?.aiCredentialId ?? (await assistant.settings()).aiCredentialId;
+    const recordAgentUsage = (success: boolean) => {
+      if (!creditedCredentialId) return;
+      void repos.credentialUsage
+        .record({ usageId: newId('cu'), credentialId: creditedCredentialId, workflowId: exec.workflowId, executionId: exec.executionId, department: exec.department, success, createdAt: nowIso() })
+        .catch((err) => console.error('[credential usage]', (err as Error).message));
+    };
+    try {
+      const result = await assistant.runHeadless(owner, { ...req, agentId });
+      recordAgentUsage(true);
+      return result;
+    } catch (err) {
+      recordAgentUsage(false);
+      throw err;
+    }
   });
 
   // AI Staff background tasks have their own queue, so long AI jobs never hold up workflow runs.
@@ -106,7 +126,8 @@ export function buildContext(config: Config, repos: Repositories, verifier: Toke
   const system = new SystemService({ repos, credentials, publicBaseUrl: config.PUBLIC_BASE_URL, webBaseUrl: config.CORS_ORIGINS[0] });
   const approvals = new ApprovalService({ repos, agents: assistant.agents, notifications, settings: () => system.settings() });
   assistant.useApprovals(approvals);
-  const agentTasks = new AgentTaskService({ repos, assistant, queue: agentQueue, scheduler, bus, notifications, approvals, timeoutMs: config.AI_TASK_TIMEOUT_MS, retryDelayMs: opts.agentRetryDelayMs });
+  const audit = createAuditLogger(repos.audit);
+  const agentTasks = new AgentTaskService({ repos, assistant, queue: agentQueue, scheduler, bus, notifications, approvals, audit, timeoutMs: config.AI_TASK_TIMEOUT_MS, retryDelayMs: opts.agentRetryDelayMs });
 
   executions.onFailure((id) => system.onRunFailed(id));
 
@@ -126,7 +147,7 @@ export function buildContext(config: Config, repos: Repositories, verifier: Toke
     credentials,
     scheduler,
     bus,
-    audit: createAuditLogger(repos.audit),
+    audit,
     verifier,
     directory: opts.directory ?? null,
     box,

@@ -2,6 +2,7 @@ import type { Credential, CustomStep, Execution, ExecutionStep, Workflow, Workfl
 import { TERMINAL_STATUSES } from '@widebed/shared';
 import type {
   AuditLog,
+  CredentialUsage,
   ExecutionFilter,
   Repositories,
   StoredExecution,
@@ -37,6 +38,7 @@ export function createMemoryRepositories(): Repositories {
   const customSteps = new Map<string, CustomStep>();
   const webhooks = new Map<string, WebhookEndpoint>();
   const audit: AuditLog[] = [];
+  const credentialUsage: CredentialUsage[] = [];
   const creds = new Map<string, Credential>();
   const secrets = new Map<string, string>();
 
@@ -287,10 +289,24 @@ export function createMemoryRepositories(): Repositories {
     },
     credentials: {
       async get(id) { return creds.has(id) ? clone(creds.get(id)!) : null; },
-      async list(limit) { return [...creds.values()].sort((a, b) => a.name.localeCompare(b.name)).slice(0, limit).map(clone); },
+      async list(limit, cursor) {
+        // name, then id — a secondary key so two credentials sharing a name still sort the same way every time.
+        const sorted = [...creds.values()].sort((a, b) => a.name.localeCompare(b.name) || a.credentialId.localeCompare(b.credentialId));
+        const start = cursor ? sorted.findIndex((c) => c.credentialId === cursor) + 1 : 0;
+        const items = sorted.slice(start, start + limit).map(clone);
+        return { items, nextCursor: start + limit < sorted.length ? items[items.length - 1].credentialId : null };
+      },
       async create(c) { creds.set(c.credentialId, clone(c)); },
       async update(id, p) { creds.set(id, { ...creds.get(id)!, ...clone(p) }); },
       async delete(id) { creds.delete(id); },
+      async createWithSecret(c, encryptedSecret) {
+        secrets.set(c.credentialId, encryptedSecret);
+        creds.set(c.credentialId, clone(c));
+      },
+      async updateWithSecret(id, p, encryptedSecret) {
+        secrets.set(id, encryptedSecret);
+        creds.set(id, { ...creds.get(id)!, ...clone(p) });
+      },
     },
     credentialSecrets: {
       async get(id) { return secrets.get(id) ?? null; },
@@ -303,6 +319,15 @@ export function createMemoryRepositories(): Repositories {
         const start = cursor ? audit.findIndex((a) => a.logId === cursor) + 1 : 0;
         const items = audit.slice(start, start + limit).map(clone);
         return { items, nextCursor: start + limit < audit.length ? items[items.length - 1].logId : null };
+      },
+    },
+    credentialUsage: {
+      async record(u) { credentialUsage.unshift(clone(u)); },
+      async listForCredential(credentialId, limit, cursor) {
+        const rows = credentialUsage.filter((u) => u.credentialId === credentialId);
+        const start = cursor ? rows.findIndex((u) => u.usageId === cursor) + 1 : 0;
+        const items = rows.slice(start, start + limit).map(clone);
+        return { items, nextCursor: start + limit < rows.length ? items[items.length - 1].usageId : null };
       },
     },
   };

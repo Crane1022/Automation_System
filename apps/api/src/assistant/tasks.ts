@@ -28,6 +28,7 @@ import type { NotificationService } from '../services/notifications.js';
 import type { ApprovalService } from './approvals.js';
 import type { TranscriptEntry } from './agent.js';
 import { Delegation } from './delegation.js';
+import type { AuditFn } from '../services/audit.js';
 
 /** Schedules of AI staff share the workflow scheduler under this prefix. */
 export const AI_SCHEDULE_PREFIX = 'ai-';
@@ -41,6 +42,7 @@ export interface AgentTaskDeps {
   timeoutMs: number;
   notifications: NotificationService;
   approvals: ApprovalService;
+  audit: AuditFn;
   /** Test hook: wait between automatic retries. */
   retryDelayMs?: number;
 }
@@ -74,6 +76,7 @@ export class AgentTaskService {
       },
       run: (id) => this.run(id),
       stop: (id) => this.running.get(id)?.abort(new Error('cancelled')),
+      audit: d.audit,
     });
     d.assistant.useDelegation((user, manager, origin) => this.delegation.tools(user, manager, origin));
   }

@@ -22,6 +22,7 @@ import { resolveValue, validateWorkflow } from '@widebed/engine';
 import type { AppContext } from '../context.js';
 import { ah } from '../middleware/errors.js';
 import { canWriteCode } from './misc.js';
+import { listAllCredentials } from '../services/credential-service.js';
 import { badRequest, forbidden, notFound, unprocessable } from '../lib/http-error.js';
 import { newId, nowIso } from '../lib/ids.js';
 import { createWorkflowSchema, definitionSchema, runSchema, updateWorkflowSchema } from './schemas.js';
@@ -103,10 +104,12 @@ export function workflowsRouter(ctx: AppContext) {
       if (changed) throw forbidden('Only IT Admins can add or change Code steps (an Admin can allow everyone who builds workflows in Settings → Code steps)');
     }
     // Team steps: the saved step must be shared with this user; boxes that pick a connection are checked too.
+    // Re-checked for every matching node on every save (not just ones whose config changed in this save) —
+    // a credential or step can lose its sharing between saves, and whoever saves next must still be allowed
+    // to use what the definition already references, regardless of who added it or when.
     const ids = [...new Set(next.nodes.flatMap((n) => credentialRefs(n, ctx.registry.get(n.type)?.descriptor)))];
-    const before = new Map((previous?.nodes ?? []).map((n) => [n.id, JSON.stringify(n.config)]));
     for (const n of next.nodes) {
-      if (n.type !== CUSTOM_STEP_TYPE || before.get(n.id) === JSON.stringify(n.config)) continue;
+      if (n.type !== CUSTOM_STEP_TYPE) continue;
       const stepId = String((n.config as any)?.stepId ?? '');
       const step = stepId ? await repos.customSteps.get(stepId) : null;
       if (!step || !canUseStep(user, step)) throw forbidden(`“${n.name}” uses a saved team step that is not shared with you`);
@@ -123,7 +126,6 @@ export function workflowsRouter(ctx: AppContext) {
     // “Run another workflow” / “When a workflow fails”: the person saving must be allowed to run the workflows they pick.
     const picked = new Set<string>();
     for (const n of next.nodes) {
-      if (before.get(n.id) === JSON.stringify(n.config)) continue;
       if (n.type === 'util.runWorkflow' && typeof (n.config as any)?.workflowId === 'string') picked.add((n.config as any).workflowId);
       if (n.type === 'trigger.workflowError') for (const w of ((n.config as any)?.workflowIds ?? []) as { workflowId?: string }[]) if (w?.workflowId) picked.add(w.workflowId);
     }
@@ -247,7 +249,7 @@ export function workflowsRouter(ctx: AppContext) {
       for (const node of definition.nodes) {
         const d = ctx.registry.get(node.type)?.descriptor;
         const pick = (provider: string) => {
-          const options = visible.filter((c) => c.provider === provider && c.status !== 'error');
+          const options = visible.filter((c) => c.provider === provider && c.status !== 'error' && c.status !== 'disabled');
           return options.length === 1 ? options[0]!.credentialId : null;
         };
         let open = false;
@@ -298,7 +300,7 @@ export function workflowsRouter(ctx: AppContext) {
   // GET /api/workflows/:id/export — downloads the draft as a portable JSON file (no secrets).
   r.get('/:id/export', ah(async (req, res) => {
     const wf = await load(req);
-    const file = exportWorkflow(wf, await repos.credentials.list(500));
+    const file = exportWorkflow(wf, await listAllCredentials(repos));
     const slug = wf.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'workflow';
     await ctx.audit({ actorId: req.user!.uid, action: 'workflow.export', resourceType: 'workflow', resourceId: wf.workflowId });
     res.setHeader('Content-Disposition', `attachment; filename="${slug}.widebed.json"`);

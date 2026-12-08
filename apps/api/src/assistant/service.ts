@@ -17,7 +17,7 @@ import {
   type Credential,
 } from '@widebed/shared';
 import type { Repositories, StoredAssistantChat } from '../repositories/types.js';
-import type { CredentialService } from '../services/credential-service.js';
+import { listAllCredentials, type CredentialService } from '../services/credential-service.js';
 import type { ExecutionService } from '../services/execution-service.js';
 import { badRequest, conflict, forbidden, notFound } from '../lib/http-error.js';
 import { newId, nowIso } from '../lib/ids.js';
@@ -28,7 +28,7 @@ import type { ApprovalService } from './approvals.js';
 import type { ToolGate } from './agent.js';
 import { browserTools, type BrowserSessions, type SavedFile } from './browser.js';
 import { KnowledgeService, knowledgeTools } from '../services/knowledge.js';
-import { CHAT_IMAGE_LIMITS, KNOWLEDGE_LIMITS, myDay, type ChatImage } from '@widebed/shared';
+import { CHAT_IMAGE_LIMITS, KNOWLEDGE_LIMITS, effectiveTools, myDay, ownCapableTools, type ChatImage } from '@widebed/shared';
 import { imageInfo } from '../services/image-info.js';
 
 const SETTINGS_KEY = 'assistant';
@@ -142,7 +142,7 @@ export class AssistantService {
 
   constructor(private d: AssistantDeps) {
     this.live.setMaxListeners(1000);
-    this.agents = new AgentRegistry(d.repos);
+    this.agents = new AgentRegistry(d.repos, d.credentials);
     this.knowledge = new KnowledgeService(d.repos);
   }
 
@@ -189,6 +189,7 @@ export class AssistantService {
     let problem: string | null = null;
     if (!s.enabled) problem = 'The assistant is switched off. An IT Admin can switch it on in “Set up the assistant”.';
     else if (!ai) problem = 'No AI service is chosen for the assistant.';
+    else if (ai.status === 'disabled') problem = 'The assistant’s AI service connection has been disabled. An IT Admin can turn it back on in Credentials.';
     else if (!usable(ai)) problem = 'The assistant’s AI service is limited to another department.';
     else if (ai.status === 'error') problem = `The AI service connection needs attention: ${ai.lastTestResult ?? 'test it on the Credentials page'}`;
     return {
@@ -214,6 +215,7 @@ export class AssistantService {
     if (!id) return 'No AI service is chosen. An admin can pick one in AI Settings or on this AI employee.';
     const ai = await this.d.repos.credentials.get(id);
     if (!ai) return 'The chosen AI service connection was deleted.';
+    if (ai.status === 'disabled') return 'This AI employee’s AI service connection has been disabled. An IT Admin can turn it back on in Credentials.';
     if (!this.d.credentials.usableBy(ai, user.department)) return 'This AI employee’s AI service is limited to another department.';
     if (ai.status === 'error') return `The AI service connection needs attention: ${ai.lastTestResult ?? 'test it on the Credentials page'}`;
     return null;
@@ -222,7 +224,7 @@ export class AssistantService {
   /** What a person sees about an AI employee. */
   async summarize(user: AppUser, list: AiAgent[]): Promise<AgentSummary[]> {
     const s = await this.settings();
-    const creds = new Map((await this.d.repos.credentials.list(500)).map((c) => [c.credentialId, c]));
+    const creds = new Map((await listAllCredentials(this.d.repos)).map((c) => [c.credentialId, c]));
     const chats = await this.d.repos.assistant.listChats(user.uid, 300);
     const working = new Set([...this.runningAgent.values()].filter((r) => r.ownerId === user.uid).map((r) => r.agentId));
     return Promise.all(
@@ -778,13 +780,17 @@ export class AssistantService {
     const steps: string[] = [];
     try {
       const lim = req.toolLimit ?? null;
+      // F13: the real enforcement point, so it must read the same ownCapableTools + effectiveTools
+      // this delegation's own "who can I hand this to" preview (list_team) reads — one definition
+      // of what a helper may use, not two that can quietly drift apart.
+      const eff = effectiveTools(ownCapableTools(agent), lim);
       let tools = await this.toolsFor(user, chatId, {
         agentId: agent.agentId,
         memory: agent.memoryEnabled && agent.tools.memory,
-        knowledge: agent.tools.knowledge !== false && (!lim || lim.knowledge !== false),
-        workflows: req.useWorkflows && (agent.builtIn || agent.tools.workflows) && (!lim || lim.workflows),
-        pms: req.usePms && (agent.builtIn || agent.tools.pms) && (!lim || lim.pms),
-        browser: (agent.builtIn || agent.tools.browser) && (!lim || lim.browser),
+        knowledge: eff.knowledge,
+        workflows: req.useWorkflows && eff.workflows,
+        pms: req.usePms && eff.pms,
+        browser: eff.browser,
         websites: req.websites,
         siteFilters: [agent.tools.websites, lim ? lim.websites : 'all'],
         onFile: async (f) => void files.push(f),

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { hostAllowed, isSensitiveHeaderName, type Item } from '@widebed/shared';
+import { hostAllowed, isSensitiveHeaderName, redactUrlQuery, type Item } from '@widebed/shared';
 import { defineNode, NodeError, requireService } from '../types.js';
 import { SsrfError } from '../http/safe-http.js';
 
@@ -119,7 +119,10 @@ export const httpRequest = defineNode({
       try {
         url = new URL(rawUrl);
       } catch {
-        throw new NodeError(`Invalid URL: "${rawUrl}"`, { code: 'INVALID_URL' });
+        // A query param typed directly into the URL field (not the separate "Query parameters"
+        // table) can carry a secret, e.g. "...?api_key=sk-..." — redact it before it reaches the
+        // thrown message, which the engine stores as step.error verbatim.
+        throw new NodeError(`Invalid URL: "${redactUrlQuery(rawUrl)}"`, { code: 'INVALID_URL' });
       }
       for (const q of cfg.query) {
         if (q.key) url.searchParams.append(String(ctx.resolve(q.key, item, i)), String(ctx.resolve(q.value, item, i) ?? ''));

@@ -6,7 +6,7 @@ import type {
   WorkflowDefinition,
   WorkflowNode,
 } from '@widebed/shared';
-import { ERROR_HANDLE, limitSize, redactSecrets } from '@widebed/shared';
+import { ERROR_HANDLE, limitSize, redactErrorMessage, redactSecrets } from '@widebed/shared';
 import { NodeError, type NodeRegistry, type NodeServices } from '@widebed/nodes';
 import { resolveValue, ExpressionError, type ExpressionScope } from './expressions.js';
 import { reachableFrom, topologicalOrder, validateWorkflow } from './graph.js';
@@ -79,11 +79,14 @@ const defaultSleep = (ms: number, signal?: AbortSignal) =>
 let counter = 0;
 const defaultStepId = () => `step_${Date.now().toString(36)}_${(counter++).toString(36)}`;
 
+// Error messages can come straight from a provider's HTTP response (via NodeError) and may echo
+// a credential-shaped value back in plain text, so every path here is redacted before it is stored
+// as step.error / result.error — the same place a mistaken "trust the provider" assumption would leak.
 function toStepError(err: unknown): StepError {
-  if (err instanceof NodeError) return { message: err.message, code: err.code, retryable: err.retryable };
-  if (err instanceof ExpressionError) return { message: err.message, code: 'EXPRESSION_ERROR', retryable: false };
-  if (err instanceof Error) return { message: err.message, code: 'NODE_ERROR', retryable: false };
-  return { message: String(err), code: 'NODE_ERROR', retryable: false };
+  if (err instanceof NodeError) return { message: redactErrorMessage(err.message), code: err.code, retryable: err.retryable };
+  if (err instanceof ExpressionError) return { message: redactErrorMessage(err.message), code: 'EXPRESSION_ERROR', retryable: false };
+  if (err instanceof Error) return { message: redactErrorMessage(err.message), code: 'NODE_ERROR', retryable: false };
+  return { message: redactErrorMessage(String(err)), code: 'NODE_ERROR', retryable: false };
 }
 
 /**

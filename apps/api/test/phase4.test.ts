@@ -82,7 +82,7 @@ beforeAll(async () => {
   }
   const start = await request(app).post('/api/credentials/google/start').set(as('boss')).send({ name: 'Support inbox' });
   await request(app).get('/oauth/google/callback').query({ code: 'x', state: new URL(start.body.url).searchParams.get('state')! });
-  googleId = (await repos.credentials.list(10)).find((c) => c.provider === 'google_oauth')!.credentialId;
+  googleId = (await repos.credentials.list(10)).items.find((c) => c.provider === 'google_oauth')!.credentialId;
 });
 
 describe('sharing', () => {

@@ -51,6 +51,17 @@ describe('publish checklist: connections', () => {
     expect(fb.unknown.map((u) => u.nodeId)).toEqual(['Shared']);
   });
 
+  it('treats a disabled connection the same as a signed-out one — never offered, flagged, not just silently working (Phase 2 F11)', () => {
+    const disabledConns: ConnectionChoice[] = [
+      { credentialId: 'g1', name: 'Support inbox', provider: 'google_oauth', status: 'connected' },
+      { credentialId: 'g3', name: 'Disabled inbox', provider: 'google_oauth', status: 'disabled' },
+    ];
+    const disabledNodes = [node('Email 1', 'comm.gmailSend', { credentialId: 'g3' }), node('Email 2', 'comm.gmailSend', { credentialId: '' })];
+    const gmail = connectionGroups(disabledNodes, desc, disabledConns).find((g) => g.provider === 'google_oauth')!;
+    expect(gmail.signedOut).toEqual([{ nodeId: 'Email 1', name: 'Email 1', connection: 'Disabled inbox' }]);
+    expect(gmail.fillWith.map((c) => c.credentialId)).toEqual(['g1']); // the disabled one is never offered as a fill option
+  });
+
   it('fills one connection into all missing steps', () => {
     const next = fillConnection(nodes, ['Email 1', 'Email 2'], 'g1');
     expect(next.filter((n) => n.credentialId === 'g1').map((n) => n.id)).toEqual(['Email 1', 'Email 2']);

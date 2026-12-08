@@ -85,6 +85,18 @@ describe('The team', () => {
     const team = await ctx.agentTasks.delegation.team((await repos.users.get('amy'))!, (await repos.agents.get(ids['Main Manager']!))!);
     expect(team.map((a) => a.name).sort()).toEqual(['Fixer', 'Front Desk', 'Widebed Assistant']);
   });
+
+  it('Phase 2 F13 — the preview of what each helper "can use" matches what delegating to it will actually enforce', async () => {
+    const manager = (await repos.agents.get(ids['Main Manager']!))!;
+    const user = (await repos.users.get('amy'))!;
+    const listTeam = ctx.agentTasks.delegation.tools(user, manager, { chatId: null, taskId: null }).find((t) => t.name === 'list_team')!;
+    const result = (await listTeam.run({}, { signal: new AbortController().signal, progress: () => undefined })) as any[];
+    const fixer = result.find((r) => r.name === 'Fixer');
+    // The manager has no workflows/pms/browser tools, so even though Fixer has `workflows`, the
+    // preview must say it won't carry over — the same intersection runHeadless actually enforces.
+    expect(fixer.canUse).not.toContain('workflows');
+    expect(fixer.canUse).toContain('company knowledge'); // neither side turned knowledge off
+  });
 });
 
 describe('Delegating', () => {
@@ -132,6 +144,20 @@ describe('Delegating', () => {
     // Visible to the manager's managers and Admins, not to others.
     expect((await request(app).get('/api/agent-projects').set(as('bob'))).body.items).toHaveLength(1);
     expect((await request(app).get('/api/agent-projects').set(as('it'))).body.items).toHaveLength(0);
+  });
+
+  it('Phase 2 F13 — a dispatch is audited (who it went to, the tool limit), never the task text itself', async () => {
+    const before = (await repos.audit.list(500)).items.filter((l) => l.action === 'agent.delegate').length;
+    brain = (who, prompt) =>
+      who === 'Main Manager'
+        ? prompt.includes('TOOL RESULT of delegate') ? { answer: 'done' } : { tool: 'delegate', input: { assignments: [{ agent: 'Fixer', task: 'Secret task details XYZ' }] } }
+        : { answer: 'ok' };
+    await chat('amy', 'Main Manager', 'Go audit test');
+    const logs = (await repos.audit.list(500)).items.filter((l) => l.action === 'agent.delegate');
+    expect(logs.length).toBe(before + 1);
+    expect(logs[0]).toMatchObject({ actorId: 'amy', resourceType: 'agent', resourceId: ids['Main Manager'] });
+    expect((logs[0]!.metadata as any).helpers).toEqual(['Fixer']);
+    expect(JSON.stringify(logs[0])).not.toContain('Secret task details XYZ');
   });
 
   it('never gives a helper more than the manager has, and helpers can’t delegate further', async () => {

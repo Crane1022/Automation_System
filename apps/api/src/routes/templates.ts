@@ -43,7 +43,7 @@ export function templatesRouter(ctx: AppContext) {
       category: body.category,
       needs: body.needs,
       setup: body.setup.length ? body.setup : ['Choose the connections on the steps marked with a warning.', 'Click “Test run”, then “Publish” and switch it to Active.'],
-      definition: templateSafeDefinition(wf.draftDefinition),
+      definition: templateSafeDefinition(wf.draftDefinition, (type) => ctx.registry.get(type)?.descriptor),
       builtIn: false,
       createdBy: user.uid,
       createdByName: user.name,

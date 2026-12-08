@@ -1,8 +1,9 @@
-import { DELEGATION_LIMITS, type AgentProject, type AgentTask, type AiAgent, type AppUser } from '@widebed/shared';
+import { DELEGATION_LIMITS, effectiveTools, ownCapableTools, type AgentProject, type AgentTask, type AiAgent, type AppUser } from '@widebed/shared';
 import type { Repositories } from '../repositories/types.js';
 import { newId, nowIso } from '../lib/ids.js';
 import type { AgentTool } from './agent.js';
 import type { AgentRegistry } from './agents.js';
+import type { AuditFn } from '../services/audit.js';
 
 export interface Assignment {
   agent: string;
@@ -20,6 +21,7 @@ export interface DelegationDeps {
   run: (taskId: string) => Promise<void>;
   /** Stops a running task. */
   stop: (taskId: string) => void;
+  audit: AuditFn;
 }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
@@ -55,15 +57,21 @@ export class Delegation {
         run: async () => {
           const team = await this.team(user, manager);
           if (!team.length) return 'No colleagues are available to this person. Do the work yourself.';
-          return team.map((a) => ({
-            name: a.name,
-            job: a.title,
-            department: a.department,
-            does: a.description,
-            responsibilities: a.responsibilities,
-            skills: a.expertise,
-            canUse: [a.tools.pms && manager.tools.pms && 'PMS data', a.tools.workflows && manager.tools.workflows && 'workflows', a.tools.browser && manager.tools.browser && 'saved websites'].filter(Boolean),
-          }));
+          return team.map((a) => {
+            // Same capability intersection runHeadless actually enforces (effectiveTools, fed the
+            // same ownCapableTools input), so this preview can never promise a helper more — or
+            // less — than it will really get.
+            const eff = effectiveTools(ownCapableTools(a), manager.tools);
+            return {
+              name: a.name,
+              job: a.title,
+              department: a.department,
+              does: a.description,
+              responsibilities: a.responsibilities,
+              skills: a.expertise,
+              canUse: [eff.knowledge !== false && 'company knowledge', eff.pms && 'PMS data', eff.workflows && 'workflows', eff.browser && 'saved websites'].filter(Boolean),
+            };
+          });
         },
       },
       {
@@ -129,6 +137,15 @@ export class Delegation {
     };
     await this.d.repos.projects.create(project);
     for (const t of tasks) await this.d.repos.agentTasks.create(t);
+    // F13: every dispatch is on the record — who the manager handed work to and with what tool
+    // limit, never the task text itself (that can carry whatever the person asked about).
+    await this.d.audit({
+      actorId: user.uid,
+      action: 'agent.delegate',
+      resourceType: 'agent',
+      resourceId: manager.agentId,
+      metadata: { projectId, helpers: list.map((a) => a.agent), toolLimit: manager.tools },
+    });
 
     // Run: start whatever is ready, up to 3 at a time; give each part the results it waits for.
     const state = new Map<string, 'waiting' | 'running' | 'finished'>(tasks.map((t) => [t.taskId, 'waiting']));

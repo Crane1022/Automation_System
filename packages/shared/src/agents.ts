@@ -104,6 +104,46 @@ export type AgentSummary = Pick<
 
 export type AgentInput = Omit<AiAgent, 'agentId' | 'builtIn' | 'createdBy' | 'createdAt' | 'updatedAt' | 'lastActiveAt'>;
 
+function intersectWebsites(a: string[] | 'all', b: string[] | 'all'): string[] | 'all' {
+  if (a === 'all') return b;
+  if (b === 'all') return a;
+  const bs = new Set(b);
+  return a.filter((id) => bs.has(id));
+}
+
+/**
+ * The one place that defines what an AI employee may actually use: its own tools, narrowed by a
+ * manager's tools when it is working as a delegated helper (a helper never gets more than the
+ * manager handing it work has). Both the delegation dispatcher's real enforcement and anywhere
+ * that shows a helper's capabilities (e.g. "who can I hand this to") read it from here, so neither
+ * can drift from the other the way a second, hand-rolled intersection would.
+ *
+ * `memory` is each AI employee's own remembered facts about people — unrelated to what a manager
+ * can use — so it is never narrowed by `limit`.
+ */
+/**
+ * An agent's own tools, applying the one exception this platform makes for the built-in Widebed
+ * Assistant: it keeps workflows/pms/browser even if those were left off in its profile (which only
+ * otherwise controls memory/knowledge/websites for it). Feed this into `effectiveTools` — both the
+ * real dispatch boundary and anywhere that previews a helper's capabilities must use the same
+ * "own tools" input, or the two can disagree about what a built-in helper can actually do.
+ */
+export function ownCapableTools(agent: Pick<AiAgent, 'tools' | 'builtIn'>): AgentTools {
+  return { ...agent.tools, workflows: agent.builtIn || agent.tools.workflows, pms: agent.builtIn || agent.tools.pms, browser: agent.builtIn || agent.tools.browser };
+}
+
+export function effectiveTools(own: AgentTools, limit?: AgentTools | null): AgentTools {
+  if (!limit) return own;
+  return {
+    memory: own.memory,
+    knowledge: own.knowledge !== false && limit.knowledge !== false,
+    workflows: own.workflows && limit.workflows,
+    pms: own.pms && limit.pms,
+    browser: own.browser && limit.browser,
+    websites: intersectWebsites(own.websites, limit.websites),
+  };
+}
+
 export const AGENT_COLORS: Record<string, { label: string }> = {
   brand: { label: 'Green' },
   blue: { label: 'Blue' },

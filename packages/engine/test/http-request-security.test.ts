@@ -161,3 +161,30 @@ describe('HTTP Request node — P0 Issue 2 (credentialHeaderNames wiring)', () =
     expect(received?.credentialHeaderNames).toBeUndefined();
   });
 });
+
+describe('HTTP Request node — Phase 2 F9 (URL query-string secret redaction)', () => {
+  it('redacts a secret-shaped query param name in the "Invalid URL" error message', async () => {
+    const def: WorkflowDefinition = {
+      schemaVersion: 1,
+      nodes: [node('t', 'trigger.manual'), node('h', 'data.httpRequest', { url: 'not a url?api_key=sk-secret123456' })],
+      connections: [edge('t', 'h')],
+    };
+    const r = await run(def, [{}]);
+    expect(r.status).toBe('failed');
+    expect(r.error?.message).not.toContain('sk-secret123456');
+    expect(r.error?.message).toContain('[REDACTED]');
+    expect(r.error?.message).toContain('api_key='); // the param name itself stays, only the value is hidden
+  });
+
+  it('does not touch an ordinary, non-sensitive query param in the same error', async () => {
+    const def: WorkflowDefinition = {
+      schemaVersion: 1,
+      nodes: [node('t', 'trigger.manual'), node('h', 'data.httpRequest', { url: 'not a url?page=2&sort=name' })],
+      connections: [edge('t', 'h')],
+    };
+    const r = await run(def, [{}]);
+    expect(r.status).toBe('failed');
+    expect(r.error?.message).toContain('page=2');
+    expect(r.error?.message).toContain('sort=name');
+  });
+});

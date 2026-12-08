@@ -11,9 +11,18 @@ export const useCredentialsStore = defineStore('credentials', () => {
 
   async function load(force = false) {
     if (loaded.value && !force) return;
-    const res = await api<{ items: Credential[]; google: typeof google.value }>('/credentials');
-    items.value = res.items;
-    google.value = res.google;
+    // The API paginates (so a large credential table is never fetched in one unbounded call) —
+    // loop pages here so every existing consumer of `items` keeps seeing the full visible list.
+    const all: Credential[] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const res = await api<{ items: Credential[]; nextCursor: string | null; google: typeof google.value }>('/credentials', { query: { cursor } });
+      all.push(...res.items);
+      google.value = res.google;
+      if (!res.nextCursor) break;
+      cursor = res.nextCursor;
+    }
+    items.value = all;
     loaded.value = true;
   }
   const byProvider = (provider: string) => items.value.filter((c) => c.provider === provider);

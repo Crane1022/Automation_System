@@ -46,7 +46,8 @@ export interface Credential {
   ownerId: string;
   /** null = usable by every department. */
   department: string | null;
-  status: 'connected' | 'error' | 'pending';
+  /** 'disabled': kept (not deleted) but unusable by any new run — see CredentialService.disable/enable. */
+  status: 'connected' | 'error' | 'pending' | 'disabled';
   details: CredentialDetails;
   encryptedSecretReference: string;
   lastTestedAt: string | null;

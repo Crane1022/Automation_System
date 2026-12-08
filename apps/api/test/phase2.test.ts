@@ -181,7 +181,7 @@ describe('Google OAuth (Gmail)', () => {
     const ok = await request(app).get('/oauth/google/callback').query({ code: 'auth-code', state });
     expect(ok.status).toBe(302);
     expect(ok.headers.location).toBe('/credentials?connected=Support%20inbox');
-    const cred = (await repos.credentials.list(50)).find((c) => c.provider === 'google_oauth')!;
+    const cred = (await repos.credentials.list(50)).items.find((c) => c.provider === 'google_oauth')!;
     expect(cred.details.accountEmail).toBe('support@widebed.com');
     expect(await repos.credentialSecrets.get(cred.credentialId)).not.toContain('rt-secret');
 
@@ -191,7 +191,7 @@ describe('Google OAuth (Gmail)', () => {
   });
 
   it('asks for Google Sheets access and can reconnect an existing connection in place', async () => {
-    const cred = (await repos.credentials.list(50)).find((c) => c.provider === 'google_oauth')!;
+    const cred = (await repos.credentials.list(50)).items.find((c) => c.provider === 'google_oauth')!;
     const fresh = await request(app).post('/api/credentials/google/start').set(as('it')).send({ name: 'x' });
     expect(new URL(fresh.body.url).searchParams.get('scope')).toContain('https://www.googleapis.com/auth/spreadsheets');
 
@@ -207,7 +207,7 @@ describe('Google OAuth (Gmail)', () => {
     start = await request(app).post('/api/credentials/google/start').set(as('it')).send({ name: 'ignored', reconnectId: cred.credentialId });
     back = await request(app).get('/oauth/google/callback').query({ code: 'c3', state: new URL(start.body.url).searchParams.get('state')! });
     expect(back.headers.location).toBe('/credentials?connected=Support%20inbox');
-    const all = (await repos.credentials.list(50)).filter((c) => c.provider === 'google_oauth');
+    const all = (await repos.credentials.list(50)).items.filter((c) => c.provider === 'google_oauth');
     expect(all).toHaveLength(1);
     expect(all[0]!.credentialId).toBe(cred.credentialId);
     expect(all[0]!.details.scopes).toContain('https://www.googleapis.com/auth/spreadsheets');

@@ -10,6 +10,7 @@ import {
   type AppUser,
 } from '@widebed/shared';
 import type { Repositories } from '../repositories/types.js';
+import type { CredentialService } from '../services/credential-service.js';
 import { badRequest, conflict, forbidden, notFound } from '../lib/http-error.js';
 import { newId, nowIso } from '../lib/ids.js';
 
@@ -20,7 +21,7 @@ import { newId, nowIso } from '../lib/ids.js';
 export class AgentRegistry {
   private seeded = false;
 
-  constructor(private repos: Repositories) {}
+  constructor(private repos: Repositories, private credentials: CredentialService) {}
 
   canManage(user: AppUser) {
     return hasPermission(user, 'agent.manage');
@@ -86,15 +87,20 @@ export class AgentRegistry {
     return a;
   }
 
-  private async checkInput(input: AgentInput) {
+  private async checkInput(user: AppUser, input: AgentInput) {
     if (input.aiCredentialId) {
       const c = await this.repos.credentials.get(input.aiCredentialId);
       if (!c || c.provider !== 'ai_provider') throw badRequest('Choose an AI service connection (Credentials → AI)');
+      // Checking the provider type isn't enough on its own — without this, an Admin (agent.manage but
+      // not credential.manage) could wire in a credential belonging to a department they can't see on
+      // the Credentials page, the same visibility rule workflow nodes are held to.
+      if (!this.credentials.visibleTo(user, c)) throw badRequest('Choose an AI service connection (Credentials → AI)');
     }
     if (input.tools.websites !== 'all') {
       for (const id of input.tools.websites) {
         const c = await this.repos.credentials.get(id);
         if (!c || c.provider !== 'website_login') throw badRequest('One of the chosen websites no longer exists');
+        if (!this.credentials.visibleTo(user, c)) throw badRequest('One of the chosen websites no longer exists');
       }
     }
     const ids = [...input.allowedUserIds, ...(input.managerIds ?? []), ...(input.approverIds ?? [])];
@@ -106,7 +112,7 @@ export class AgentRegistry {
 
   async create(user: AppUser, input: AgentInput) {
     if (!this.canManage(user)) throw forbidden('Only Admins can create AI employees');
-    await this.checkInput(input);
+    await this.checkInput(user, input);
     const now = nowIso();
     const agent: AiAgent = { ...blankAgent(), ...input, agentId: newId('agent'), builtIn: false, createdBy: user.uid, createdAt: now, updatedAt: now, lastActiveAt: null };
     await this.repos.agents.create(agent);
@@ -129,7 +135,7 @@ export class AgentRegistry {
       await this.repos.agents.update(agentId, patch);
       return { ...a, ...patch } as AiAgent;
     }
-    await this.checkInput(input);
+    await this.checkInput(user, input);
     if (a.builtIn && input.status === 'archived') throw badRequest('The Widebed Assistant can be switched off, but not archived');
     const patch: Partial<AiAgent> = { ...input, updatedAt: nowIso() };
     await this.repos.agents.update(agentId, patch);

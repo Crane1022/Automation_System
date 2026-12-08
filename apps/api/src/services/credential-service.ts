@@ -2,11 +2,11 @@ import crypto from 'node:crypto';
 import { cert, getApp, initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue, Timestamp, DocumentReference, GeoPoint, type Firestore } from 'firebase-admin/firestore';
 import type { AiService, AppUser, Credential } from '@widebed/shared';
-import { AI_SERVICE_INFO, collectionAllowed, hasPermission, maskUsername, validHeaderName } from '@widebed/shared';
+import { AI_SERVICE_INFO, collectionAllowed, hasPermission, maskUsername, redactErrorMessage, validHeaderName } from '@widebed/shared';
 import type { AiImageRequest, AiImageResponse, AiRequest, AiResponse, ApiKeyAccess, FirestoreAccess, FirestoreDoc } from '@widebed/nodes';
 import { aiComplete, aiGenerateImage, aiStream, defaultAiFetch, defaultAiStreamFetch, listAiModels, type AiFetch, type AiStreamFetch } from './ai-client.js';
 import { NodeError, buildMime } from '@widebed/nodes';
-import type { Repositories } from '../repositories/types.js';
+import type { Page, Repositories } from '../repositories/types.js';
 import { SecretBox, hashToken, randomToken } from '../lib/crypto.js';
 import { newId, nowIso } from '../lib/ids.js';
 import { badRequest, forbidden, notFound } from '../lib/http-error.js';
@@ -86,13 +86,32 @@ export class CredentialService {
     return hasPermission(user, 'credential.manage') || c.department === null || c.department === user.department;
   }
 
-  /** Whether a workflow of this department may use the credential at run time. */
+  /** Whether a workflow of this department may use the credential at run time. Never true once disabled. */
   usableBy(c: Credential, department: string | null) {
-    return c.department === null || c.department === department;
+    return c.status !== 'disabled' && (c.department === null || c.department === department);
   }
 
+  /** Every credential this user may see — no hidden page-size cap, since this loops the repo's own pages. */
   async listVisible(user: AppUser) {
-    return (await this.o.repos.credentials.list(500)).filter((c) => this.visibleTo(user, c));
+    return (await listAllCredentials(this.o.repos)).filter((c) => this.visibleTo(user, c));
+  }
+
+  /**
+   * One real page of visible credentials, for the `GET /credentials` route. Visibility isn't a repo-level
+   * filter, so a single raw page can come back with few or zero visible rows — this keeps pulling raw
+   * pages (bounded, one at a time) until it has `limit` visible items or the raw repo runs out, and
+   * returns the *raw* cursor so the next call picks up exactly where this one left off.
+   */
+  async listVisiblePage(user: AppUser, limit: number, cursor?: string): Promise<Page<Credential>> {
+    const items: Credential[] = [];
+    let next = cursor;
+    for (;;) {
+      const page = await this.o.repos.credentials.list(limit, next);
+      for (const c of page.items) if (this.visibleTo(user, c)) items.push(c);
+      next = page.nextCursor ?? undefined;
+      if (items.length >= limit || !next) break;
+    }
+    return { items: items.slice(0, limit), nextCursor: items.length > limit ? items[limit - 1].credentialId : next ?? null };
   }
 
   async getForUser(user: AppUser, id: string) {
@@ -117,8 +136,8 @@ export class CredentialService {
       createdAt: now,
       updatedAt: now,
     };
-    await this.o.repos.credentialSecrets.set(id, this.o.box.encrypt(JSON.stringify(secret)));
-    await this.o.repos.credentials.create(c);
+    // F7: the credential row and its encrypted secret are written together — never one without the other.
+    await this.o.repos.credentials.createWithSecret(c, this.o.box.encrypt(JSON.stringify(secret)));
     return c;
   }
 
@@ -167,8 +186,12 @@ export class CredentialService {
     const model = input.model?.trim() || c.details.model || AI_SERVICE_INFO[c.details.aiService ?? 'openai'].defaultModel;
     const check = await this.tryAi(c.details.aiService ?? 'openai', model, apiKey);
     if (!check.ok) throw badRequest(check.message);
-    if (input.apiKey?.trim()) await this.o.repos.credentialSecrets.set(id, this.o.box.encrypt(JSON.stringify({ apiKey })));
-    await this.o.repos.credentials.update(id, { status: 'connected', details: { ...c.details, model, keyEnding: apiKey.slice(-4) }, lastTestedAt: nowIso(), lastTestResult: check.message, updatedAt: nowIso() });
+    // Editing doesn't silently undo an explicit disable — re-enabling stays its own, separate action.
+    const patch = { status: c.status === 'disabled' ? 'disabled' as const : 'connected' as const, details: { ...c.details, model, keyEnding: apiKey.slice(-4) }, lastTestedAt: nowIso(), lastTestResult: check.message, updatedAt: nowIso() };
+    // F7: when the key itself is being replaced, the new secret and the metadata that describes it
+    // (keyEnding) are written together — never a metadata update pointing at a secret that never landed.
+    if (input.apiKey?.trim()) await this.o.repos.credentials.updateWithSecret(id, patch, this.o.box.encrypt(JSON.stringify({ apiKey })));
+    else await this.o.repos.credentials.update(id, patch);
   }
 
   private async tryAi(service: AiService, model: string, apiKey: string): Promise<{ ok: boolean; message: string }> {
@@ -176,7 +199,10 @@ export class CredentialService {
       const res = await aiComplete({ service, model, apiKey }, { prompt: 'Reply with the word OK.', maxTokens: 1000 }, this.aiFetch);
       return { ok: true, message: `Connected · ${res.model}` };
     } catch (err: any) {
-      return { ok: false, message: err?.message ?? String(err) };
+      // The provider's own error text can echo the key back (e.g. "Incorrect API key provided: sk-...")
+      // — this message is thrown straight to the caller (createAi/updateAi below) and persisted as
+      // lastTestResult, so it must already be safe at the one place both call sites read it from.
+      return { ok: false, message: redactErrorMessage(err?.message ?? String(err)) };
     }
   }
 
@@ -231,8 +257,12 @@ export class CredentialService {
     const username = input.username?.trim() || String(secret.username);
     const password = input.password || String(secret.password);
     const details = websiteDetails(input.loginUrl ?? c.details.loginUrl ?? '', input.allowedDomains ?? c.details.allowedDomains ?? [], username, input.selectors ?? c.details.selectors);
-    await this.o.repos.credentialSecrets.set(id, this.o.box.encrypt(JSON.stringify({ username, password })));
-    await this.o.repos.credentials.update(id, { details, status: 'connected', updatedAt: nowIso() });
+    // F7: the (possibly unchanged) secret and the metadata that was derived from it are written together.
+    await this.o.repos.credentials.updateWithSecret(
+      id,
+      { details, status: c.status === 'disabled' ? 'disabled' : 'connected', updatedAt: nowIso() },
+      this.o.box.encrypt(JSON.stringify({ username, password })),
+    );
   }
 
   /** For the browser tool only (server side). The AI never receives these values. */
@@ -256,8 +286,10 @@ export class CredentialService {
     const secret = await this.readSecret(id);
     const value = input.value?.trim() || String(secret.value ?? '');
     const details = apiKeyDetails(input.headerName ?? c.details.headerName ?? 'Authorization', value, input.allowedDomains ?? c.details.allowedDomains ?? []);
-    if (input.value?.trim()) await this.o.repos.credentialSecrets.set(id, this.o.box.encrypt(JSON.stringify({ value })));
-    await this.o.repos.credentials.update(id, { details, status: 'connected', updatedAt: nowIso() });
+    const patch = { details, status: c.status === 'disabled' ? ('disabled' as const) : ('connected' as const), updatedAt: nowIso() };
+    // F7: same guarantee as updateAi — a replaced key and its new metadata land together, or neither does.
+    if (input.value?.trim()) await this.o.repos.credentials.updateWithSecret(id, patch, this.o.box.encrypt(JSON.stringify({ value })));
+    else await this.o.repos.credentials.update(id, patch);
   }
 
   /** For the HTTP Request node only (server side). */
@@ -277,16 +309,57 @@ export class CredentialService {
     const c = await this.o.repos.credentials.get(id);
     if (!c || c.provider !== 'event_source') throw notFound('Event source not found');
     const key = `wbe_${randomToken(24)}`;
-    await this.o.repos.credentialSecrets.set(id, this.o.box.encrypt(JSON.stringify({ keyHash: hashToken(key) })));
-    await this.o.repos.credentials.update(id, { details: { keyPrefix: key.slice(0, 10) }, updatedAt: nowIso() });
+    // F7: the new key's hash and its keyPrefix (what findEventSource uses to narrow its search before
+    // hashing) must land together — a half-applied rotation would otherwise reject the very key just issued.
+    await this.o.repos.credentials.updateWithSecret(id, { details: { keyPrefix: key.slice(0, 10) }, updatedAt: nowIso() }, this.o.box.encrypt(JSON.stringify({ keyHash: hashToken(key) })));
     return key;
+  }
+
+  /**
+   * F10 — one consistent, auditable "rotate the secret" action across every provider that can be
+   * rotated through this API. Unlike a general edit (PATCH), rotation always requires a new secret
+   * and never silently keeps the old one. Where the provider lets us check the new secret before
+   * committing (ai_provider), a bad rotation throws and changes nothing — the old secret keeps working
+   * until a valid replacement is given. For api_key/website_login there is no generic way to verify an
+   * externally-issued secret, so (as with creating one) we store it and let Test / the next real use
+   * confirm it. Firebase service accounts and Google connections already have their own re-auth paths
+   * (re-upload the key file; Reconnect) and are not rotated here.
+   */
+  async rotate(id: string, input: { value?: string; apiKey?: string; username?: string; password?: string }): Promise<{ key?: string }> {
+    const c = await this.o.repos.credentials.get(id);
+    if (!c) throw notFound('Connection not found');
+    switch (c.provider) {
+      case 'event_source':
+        return { key: await this.rotateEventSource(id) };
+      case 'api_key': {
+        const value = input.value?.trim();
+        if (!value) throw badRequest('Paste the new key or token');
+        await this.updateApiKey(id, { value });
+        return {};
+      }
+      case 'ai_provider': {
+        const apiKey = input.apiKey?.trim();
+        if (!apiKey) throw badRequest('Paste the new API key');
+        await this.updateAi(id, { apiKey }); // tests the new key before committing; throws (nothing written) if it fails
+        return {};
+      }
+      case 'website_login': {
+        const username = input.username?.trim();
+        const password = input.password;
+        if (!username || !password) throw badRequest('Enter the new username and password');
+        await this.updateWebsiteLogin(id, { username, password });
+        return {};
+      }
+      default:
+        throw badRequest(`“${c.name}” is a ${c.provider === 'firebase_service_account' ? 'Firebase service account — use Edit to upload a new key file' : 'Google connection — use Reconnect'} instead of Rotate`);
+    }
   }
 
   /** Finds the event source whose key matches (constant-time compare of hashes). */
   async findEventSource(key: string): Promise<Credential | null> {
     if (!/^wbe_[A-Za-z0-9_-]{20,80}$/.test(key)) return null;
     const wanted = Buffer.from(hashToken(key), 'hex');
-    for (const c of await this.o.repos.credentials.list(500)) {
+    for (const c of await listAllCredentials(this.o.repos)) {
       if (c.provider !== 'event_source' || c.status !== 'connected' || !key.startsWith(c.details.keyPrefix ?? '')) continue;
       const secret = await this.readSecret(c.credentialId);
       const have = Buffer.from(String(secret.keyHash ?? ''), 'hex');
@@ -363,14 +436,18 @@ export class CredentialService {
       if (wanted && claims.email && String(claims.email).toLowerCase() !== String(wanted).toLowerCase()) {
         throw badRequest(`You signed in as ${claims.email}, but this connection is for ${wanted}. Click Reconnect again and choose ${wanted} on Google's page.`);
       }
-      await this.o.repos.credentialSecrets.set(existing.credentialId, this.o.box.encrypt(JSON.stringify({ refreshToken: res.json.refresh_token })));
-      await this.o.repos.credentials.update(existing.credentialId, {
-        status: 'connected',
-        details: { ...existing.details, accountEmail: claims.email ?? wanted ?? null, scopes } as Credential['details'],
-        lastTestedAt: nowIso(),
-        lastTestResult: 'Reconnected',
-        updatedAt: nowIso(),
-      });
+      // F7: the new refresh token and the metadata describing it (account, scopes) land together.
+      await this.o.repos.credentials.updateWithSecret(
+        existing.credentialId,
+        {
+          status: 'connected',
+          details: { ...existing.details, accountEmail: claims.email ?? wanted ?? null, scopes } as Credential['details'],
+          lastTestedAt: nowIso(),
+          lastTestResult: 'Reconnected',
+          updatedAt: nowIso(),
+        },
+        this.o.box.encrypt(JSON.stringify({ refreshToken: res.json.refresh_token })),
+      );
       this.tokens.set(existing.credentialId, { accessToken: res.json.access_token, expiresAt: Date.now() + (res.json.expires_in ?? 3600) * 1000, email: claims.email ?? wanted ?? null });
       return (await this.o.repos.credentials.get(existing.credentialId))!;
     }
@@ -401,6 +478,13 @@ export class CredentialService {
     const c = await this.o.repos.credentials.get(id);
     if (!c) throw new NodeError('The selected connection no longer exists', { code: 'CREDENTIAL_MISSING' });
     if (c.provider !== provider) throw new NodeError('The selected connection is the wrong type for this node', { code: 'CREDENTIAL_TYPE' });
+    // Checked before usableBy (which also treats disabled as unusable) so a disabled connection gets
+    // its own clear message instead of the department-mismatch one. This is the actual enforcement
+    // point for every node/AI-staff use of a credential, so a disabled connection is rejected here on
+    // its very next use — including mid-execution, if it was disabled after the run started. Only a
+    // request already in flight (bytes already sent) when the disable happens can still complete;
+    // there is no way to retroactively un-send that one request.
+    if (c.status === 'disabled') throw new NodeError(`Connection “${c.name}” has been disabled`, { code: 'CREDENTIAL_DISABLED' });
     if (!this.usableBy(c, department)) throw new NodeError(`Connection “${c.name}” belongs to another department`, { code: 'CREDENTIAL_FORBIDDEN' });
     if (c.status === 'error') throw new NodeError(`Connection “${c.name}” needs attention: ${c.lastTestResult ?? 'reconnect it'}`, { code: 'CREDENTIAL_ERROR' });
     return c;
@@ -609,8 +693,34 @@ export class CredentialService {
     } catch (err: any) {
       result = { ok: false, message: err?.details ?? err?.message ?? String(err) };
     }
-    await this.o.repos.credentials.update(id, { status: result.ok ? 'connected' : 'error', lastTestedAt: nowIso(), lastTestResult: result.message });
+    // Every branch above (including the google_oauth non-throwing failure, which echoes the
+    // provider's own JSON error text) can carry a raw provider message — redact once here so the
+    // HTTP response, the persisted lastTestResult, and the audit-log copy are all covered from one spot.
+    result = { ...result, message: redactErrorMessage(result.message) };
+    // Testing a disabled connection (to check it before re-enabling it) must not silently re-enable
+    // it — only lastTestedAt/lastTestResult change; the admin still re-enables it as its own action.
+    const status = c.status === 'disabled' ? 'disabled' : result.ok ? 'connected' : 'error';
+    await this.o.repos.credentials.update(id, { status, lastTestedAt: nowIso(), lastTestResult: result.message });
     return result;
+  }
+
+  /** Switches a connection off without deleting it: unusable by any new run until re-enabled (see loadForRun/usableBy). */
+  async disable(id: string) {
+    const c = await this.o.repos.credentials.get(id);
+    if (!c) throw notFound('Connection not found');
+    this.tokens.delete(id); // a cached Google token must not keep working past the disable
+    await this.o.repos.credentials.update(id, { status: 'disabled', updatedAt: nowIso() });
+  }
+
+  /** Re-enables a disabled connection. Starts as "connected" optimistically — Test confirms it still works. */
+  async enable(id: string) {
+    const c = await this.o.repos.credentials.get(id);
+    if (!c) throw notFound('Connection not found');
+    // Enable reverses disable — it is not a generic "mark connected". Calling it on a connection
+    // that is merely in "error" would flip that status without the live check Test performs,
+    // masking a genuinely broken connection until the next real use fails.
+    if (c.status !== 'disabled') throw badRequest(`“${c.name}” is not disabled`);
+    await this.o.repos.credentials.update(id, { status: 'connected', updatedAt: nowIso() });
   }
 
   async remove(id: string) {
@@ -625,6 +735,22 @@ export class CredentialService {
     if (!c || c.provider !== 'firebase_service_account') throw notFound('Connection not found');
     const allowed = normaliseCollections(allowedCollections, c.details.projectId === this.o.ownProjectId);
     await this.o.repos.credentials.update(id, { details: { ...c.details, allowedCollections: allowed, readOnly }, updatedAt: nowIso() });
+  }
+}
+
+/**
+ * Every credential in the repo, unfiltered — for internal, all-credentials consumers (workflow
+ * export, the system backup, matching an event-source key). Loops the repo's own bounded pages
+ * instead of one unbounded query, so there's no silent cap if the table grows past one page.
+ */
+export async function listAllCredentials(repos: Repositories, pageSize = 200): Promise<Credential[]> {
+  const out: Credential[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await repos.credentials.list(pageSize, cursor);
+    out.push(...page.items);
+    if (!page.nextCursor) return out;
+    cursor = page.nextCursor;
   }
 }
 

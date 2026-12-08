@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { AI_SERVICES, hasPermission } from '@widebed/shared';
+import { AI_SERVICES, hasPermission, redactErrorMessage } from '@widebed/shared';
 import type { AppContext } from '../context.js';
 import { ah } from '../middleware/errors.js';
 import { forbidden } from '../lib/http-error.js';
@@ -22,8 +22,10 @@ export function credentialsRouter(ctx: AppContext) {
   };
 
   r.get('/', ah(async (req, res) => {
-    const items = await svc.listVisible(req.user!);
-    res.json({ items, google: { configured: svc.googleConfigured, redirectUri: svc.googleRedirectUri } });
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 100));
+    const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
+    const page = await svc.listVisiblePage(req.user!, limit, cursor);
+    res.json({ items: page.items, nextCursor: page.nextCursor, google: { configured: svc.googleConfigured, redirectUri: svc.googleRedirectUri } });
   }));
 
   r.post('/firebase', ah(async (req, res) => {
@@ -99,8 +101,19 @@ export function credentialsRouter(ctx: AppContext) {
 
   r.post('/:id/test', ah(async (req, res) => {
     manage(req);
-    await svc.getForUser(req.user!, req.params.id);
-    res.json(await svc.test(req.params.id));
+    const c = await svc.getForUser(req.user!, req.params.id);
+    const result = await svc.test(req.params.id);
+    // Testing decrypts and actually uses the live secret against its provider, so it's audited like
+    // any other sensitive credential operation — but only the pass/fail outcome, never the secret
+    // itself or a raw provider response (the message is redacted: some providers echo request details).
+    await ctx.audit({
+      actorId: req.user!.uid,
+      action: 'credential.test',
+      resourceType: 'credential',
+      resourceId: c.credentialId,
+      metadata: { provider: c.provider, ok: result.ok, message: redactErrorMessage(result.message).slice(0, 300) },
+    });
+    res.json(result);
   }));
 
   r.patch('/:id', ah(async (req, res) => {
@@ -140,12 +153,46 @@ export function credentialsRouter(ctx: AppContext) {
     res.json(await ctx.repos.credentials.get(c.credentialId));
   }));
 
+  r.post('/:id/disable', ah(async (req, res) => {
+    manage(req);
+    const c = await svc.getForUser(req.user!, req.params.id);
+    await svc.disable(c.credentialId);
+    await ctx.audit({ actorId: req.user!.uid, action: 'credential.disable', resourceType: 'credential', resourceId: c.credentialId, metadata: { name: c.name } });
+    res.json(await ctx.repos.credentials.get(c.credentialId));
+  }));
+
+  r.post('/:id/enable', ah(async (req, res) => {
+    manage(req);
+    const c = await svc.getForUser(req.user!, req.params.id);
+    await svc.enable(c.credentialId);
+    await ctx.audit({ actorId: req.user!.uid, action: 'credential.enable', resourceType: 'credential', resourceId: c.credentialId, metadata: { name: c.name } });
+    res.json(await ctx.repos.credentials.get(c.credentialId));
+  }));
+
+  r.get('/:id/usage', ah(async (req, res) => {
+    manage(req);
+    const c = await svc.getForUser(req.user!, req.params.id);
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+    const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
+    const page = await ctx.repos.credentialUsage.listForCredential(c.credentialId, limit, cursor);
+    res.json(page);
+  }));
+
   r.post('/:id/rotate', ah(async (req, res) => {
     manage(req);
-    await svc.getForUser(req.user!, req.params.id);
-    const key = await svc.rotateEventSource(req.params.id);
-    await ctx.audit({ actorId: req.user!.uid, action: 'credential.rotate', resourceType: 'credential', resourceId: req.params.id });
-    res.json({ key });
+    const c = await svc.getForUser(req.user!, req.params.id);
+    const body = z
+      .object({
+        value: z.string().max(4000).optional(),
+        apiKey: z.string().max(500).optional(),
+        username: z.string().trim().max(200).optional(),
+        password: z.string().max(500).optional(),
+      })
+      .parse(req.body ?? {});
+    const result = await svc.rotate(c.credentialId, body);
+    // Never the secret itself (old or new) — only that a rotation happened, for which provider.
+    await ctx.audit({ actorId: req.user!.uid, action: 'credential.rotate', resourceType: 'credential', resourceId: c.credentialId, metadata: { provider: c.provider } });
+    res.json(result);
   }));
 
   r.delete('/:id', ah(async (req, res) => {

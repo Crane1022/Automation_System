@@ -10,6 +10,7 @@ import { newId, nowIso } from '../lib/ids.js';
 import { dailyQuerySchema, folderSchema, inviteUserSchema, statsQuerySchema, systemSettingsSchema, updateUserSchema } from './schemas.js';
 import { SystemService, validTimeZone } from '../services/system-service.js';
 import { exportWorkflow } from '../services/workflow-transfer.js';
+import { listAllCredentials } from '../services/credential-service.js';
 import { BACKUP_FORMAT, type PersonSummary } from '@widebed/shared';
 import { scopeFilter } from './executions.js';
 import { buildAttention, findMissedRuns, timerStatus } from '../services/attention.js';
@@ -271,7 +272,7 @@ export function systemRouter(ctx: AppContext) {
    * Restore = import each workflow again (the web app does this one by one).
    */
   r.get('/backup', requirePermission('settings.manage'), ah(async (req, res) => {
-    const creds = await ctx.repos.credentials.list(500);
+    const creds = await listAllCredentials(ctx.repos);
     const folders = new Map((await ctx.repos.folders.list(500)).map((f) => [f.folderId, f.name]));
     const workflows = (await ctx.repos.workflows.listAll(2000)).map((wf) => ({
       ...exportWorkflow(wf, creds),

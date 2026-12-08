@@ -41,7 +41,7 @@ const SENSITIVE_HEADER_SET = new Set(SENSITIVE_HEADER_NAMES);
  * check each whole token, so "X-Idempotency-Key" or "X-Author" don't false-positive
  * the way a bare substring search on "key"/"auth" would.
  */
-const SENSITIVE_NAME_TOKENS = new Set(['auth', 'authorization', 'authentication', 'token', 'secret', 'secrets', 'credential', 'credentials', 'cred', 'creds', 'private', 'password', 'passwd', 'session', 'signature', 'apikey']);
+const SENSITIVE_NAME_TOKENS = new Set(['auth', 'authorization', 'authentication', 'token', 'secret', 'secrets', 'credential', 'credentials', 'cred', 'creds', 'private', 'password', 'passwd', 'session', 'signature', 'sig', 'apikey']);
 /** "key" alone is too broad (X-Idempotency-Key, X-Sort-Key aren't secrets) — only sensitive next to one of these. */
 const KEY_QUALIFIER_TOKENS = new Set(['api', 'access', 'secret', 'private', 'security', 'signing', 'auth', 'session']);
 
@@ -114,6 +114,82 @@ export function maskSecretValues(text: string, source: unknown): string {
   walk(source, 0);
   let out = text;
   for (const secret of [...found].sort((a, b) => b.length - a.length)) out = out.split(secret).join('••••••');
+  return out;
+}
+
+/**
+ * A thrown error's `.message` is free text, not a `{key,value}` structure, so `redactSecrets`
+ * (which only looks at object/array shapes) can't see into it. Some upstream provider errors echo
+ * the credential back in their message (e.g. "invalid api key: sk-abc123", "token abc123 expired") —
+ * this scrubs values that follow a secret-looking label and look credential-shaped (so ordinary
+ * words like "token expired" are left alone).
+ */
+// The label's own leading boundary allows a preceding "_"/"-" (not just whitespace/punctuation), so
+// "refresh_token abc123" and "client-secret: abc123" are caught the same as "token abc123" — \b alone
+// treats "_" as a word character and would refuse to match right after it.
+const LABEL = '(?:pass(?:word)?|secret|token|authorization|api[-_ ]?key|cookie|private[-_ ]?key|client[-_ ]?secret|signature|credential)';
+// Real provider messages often put a filler word between the label and the actual value
+// ("API key provided: sk-...", "Authorization header was Bearer ..."). Without skipping these,
+// the old pattern grabbed the filler word itself as "the value", found it didn't look secret-shaped,
+// and left the real secret further down the string completely untouched.
+const CONNECTOR = '(?:is|was|were|header|provided|given|received|returned|value|using|shows?|says?|contains?)';
+// '=' is allowed inside the captured value (not just as the label's own separator) so a nested
+// "innerkey=value" right after the label — e.g. "Cookie: session=abc123..." — is captured as one
+// unit; otherwise the capture stopped at the inner key name, found it not secret-shaped, and gave
+// up before ever reaching the real value past the '='.
+const ERROR_SECRET_RE = new RegExp(`(?:^|[^A-Za-z])(${LABEL})s?\\b(?:\\s+${CONNECTOR}\\b)*\\s*[:=]?\\s*["'\`]?([A-Za-z0-9_\\-./+=]{4,})["'\`]?`, 'gi');
+
+// A bearer-scheme token is secret by construction (the scheme name itself is the giveaway), so this
+// redacts it outright rather than relying on the label+value heuristic above, which the "Authorization
+// header was Bearer ..." phrasing defeats by putting two filler words between "Authorization" and "Bearer".
+const BEARER_TOKEN_RE = /\bBearer\s+([A-Za-z0-9_\-.+/=]{8,})/gi;
+// PEM key material has no digits, so looksSecretShaped (below) never flags it — it needs its own,
+// unconditional match on the BEGIN/END markers rather than the label+value heuristic.
+const PEM_PRIVATE_KEY_RE = /-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/g;
+
+function looksSecretShaped(value: string): boolean {
+  if (value.length >= 16) return true;
+  return value.length >= 4 && /\d/.test(value) && /[A-Za-z]/.test(value);
+}
+
+/**
+ * A URL's query string can carry a secret directly (e.g. "?api_key=sk-...", "&token=..."),
+ * which `redactSecrets` above never sees (a URL is one plain string, not a {key,value} shape)
+ * and the label+value heuristic below only catches by accident, when a param name happens to
+ * match one of its fixed labels. This checks every param by *name* instead — reusing the same
+ * name-shaped check `isSensitiveHeaderName` uses for headers — so it isn't tied to that fixed list.
+ */
+// Value (and name) exclude whitespace too, not just '&'/'#': a raw URL embedded mid-sentence in a
+// free-text error message ("Request to https://...?api_key=sk-... failed with 403") has no '&' to
+// stop at, so without this the match would run past the query string and swallow the rest of the
+// sentence as if it were the param's value.
+const QUERY_PARAM_RE = /([?&])([^\s=&#]+)=([^\s&#]*)/g;
+
+export function redactUrlQuery(url: string): string {
+  if (!url) return url;
+  return url.replace(QUERY_PARAM_RE, (full, sep: string, name: string, value: string) => {
+    if (!value) return full;
+    let decodedName: string;
+    try {
+      decodedName = decodeURIComponent(name);
+    } catch {
+      decodedName = name;
+    }
+    if (!isSensitiveHeaderName(decodedName)) return full;
+    return `${sep}${name}=${REDACTED}`;
+  });
+}
+
+export function redactErrorMessage(message: string): string {
+  if (!message) return message;
+  let out = redactUrlQuery(message);
+  out = out.replace(PEM_PRIVATE_KEY_RE, REDACTED);
+  out = out.replace(BEARER_TOKEN_RE, (full, token: string) => full.slice(0, full.length - token.length) + REDACTED);
+  out = out.replace(ERROR_SECRET_RE, (full, _label, value: string) => {
+    if (!looksSecretShaped(value)) return full;
+    const idx = full.lastIndexOf(value);
+    return `${full.slice(0, idx)}${REDACTED}${full.slice(idx + value.length)}`;
+  });
   return out;
 }
 
