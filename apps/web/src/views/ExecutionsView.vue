@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import Skeleton from '@/components/ui/Skeleton.vue';
 import PageHeader from '@/components/ui/PageHeader.vue';
-import { onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { Activity, RefreshCw, Search, X } from '@lucide/vue';
+import { Activity, ChevronRight, RefreshCw, Search, X } from '@lucide/vue';
 import type { Execution } from '@widebed/shared';
-import { EXECUTION_STATUSES } from '@widebed/shared';
 import { api } from '@/lib/api';
 import { toastError } from '@/lib/toast';
 import { formatDate, formatDuration, triggerLabels } from '@/lib/format';
 import { useAuthStore } from '@/stores/auth';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
+import RunPanel from '@/components/RunPanel.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -68,8 +68,37 @@ async function load(more = false) {
 }
 
 watch(f, () => load(), { deep: true });
+
+/* Status tabs above the list. The underline slides to the chosen tab (measured, so the words can change). */
+const statusTabs = [
+  { value: '', label: 'All' },
+  { value: 'running', label: 'Running' },
+  { value: 'failed', label: 'Failed' },
+  { value: 'success', label: 'Succeeded' },
+  { value: 'cancelled', label: 'Cancelled' },
+];
+const tabsEl = ref<HTMLElement | null>(null);
+const underline = ref({ left: 0, width: 0 });
+const underlineReady = ref(false);
+function placeUnderline() {
+  const el = tabsEl.value?.querySelector<HTMLElement>('[aria-selected="true"]');
+  if (el) underline.value = { left: el.offsetLeft, width: el.offsetWidth };
+}
+watch(() => f.value.status, () => nextTick(placeUnderline));
+
+/* A run opens in a side panel (?run=<id>), so the list keeps its place. Back closes it. */
+const openRun = computed(() => (typeof route.query.run === 'string' ? route.query.run : null));
+function showRun(id: string) {
+  router.push({ query: { ...route.query, run: id } });
+}
+function closeRun() {
+  const { run: _run, ...rest } = route.query;
+  router.push({ query: rest });
+}
 onMounted(async () => {
   load();
+  placeUnderline();
+  requestAnimationFrame(() => (underlineReady.value = true));
   try {
     workflows.value = (await api<{ items: { workflowId: string; name: string }[] }>('/workflows')).items;
   } catch {
@@ -94,9 +123,27 @@ onMounted(async () => {
       {{ items.length }}{{ items.length === 100 ? '+' : '' }} run{{ items.length === 1 ? '' : 's' }} with “{{ searched }}” in their data (newest first). Whole values are matched: a full phone number, email or code.
     </p>
 
-    <div class="card p-3 mb-4 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2">
+    <div ref="tabsEl" role="tablist" aria-label="Show runs by status" class="relative flex gap-6 mb-3 border-b border-line overflow-x-auto">
+      <button
+        v-for="t in statusTabs"
+        :key="t.value"
+        role="tab"
+        :aria-selected="f.status === t.value || (!statusTabs.some((x) => x.value === f.status) && t.value === '')"
+        class="h-10 shrink-0 text-[13px] font-medium transition-colors duration-200"
+        :class="f.status === t.value ? 'text-ink' : 'text-muted hover:text-ink'"
+        data-no-loading
+        @click="f.status = t.value"
+      >{{ t.label }}</button>
+      <span
+        class="absolute bottom-0 h-0.5 rounded-full bg-brand"
+        :class="underlineReady ? 'transition-[left,width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]' : ''"
+        :style="{ left: underline.left + 'px', width: underline.width + 'px' }"
+        aria-hidden="true"
+      />
+    </div>
+
+    <div class="card p-3 mb-4 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2">
       <select v-model="f.workflowId" class="input"><option value="">All workflows</option><option v-for="w in workflows" :key="w.workflowId" :value="w.workflowId">{{ w.name }}</option></select>
-      <select v-model="f.status" class="input"><option value="">All statuses</option><option v-for="s in EXECUTION_STATUSES" :key="s" :value="s">{{ s }}</option></select>
       <select v-model="f.triggerType" class="input"><option value="">All triggers</option><option v-for="(l, k) in triggerLabels" :key="k" :value="k">{{ l }}</option></select>
       <input v-if="auth.can('execution.viewAll')" v-model.lazy="f.department" class="input" placeholder="Department" />
       <input v-model="f.from" type="date" class="input" aria-label="From date" />
@@ -108,7 +155,7 @@ onMounted(async () => {
       <EmptyState v-else-if="!loading && !items.length" :icon="Activity" title="No executions match" text="Try different filters, or run a workflow." />
       <ul v-else-if="items.length" class="md:hidden divide-y divide-line">
         <li v-for="(e, idx) in items" :key="'m-' + e.executionId" :style="{ '--i': idx }" class="animate-in">
-          <RouterLink :to="`/executions/${e.executionId}`" class="flex items-start gap-3 px-3 py-3 active:bg-surface-2">
+          <RouterLink :to="`/executions/${e.executionId}`" class="flex items-start gap-3 px-3 py-3 active:bg-surface-2" @click.prevent="showRun(e.executionId)">
             <div class="min-w-0 flex-1">
               <div class="text-[14px] font-medium truncate">{{ e.workflowName }}</div>
               <div class="text-[12px] text-muted mt-0.5">{{ formatDate(e.startedAt ?? e.createdAt) }} · {{ triggerLabels[e.triggerType] }}<template v-if="e.duration"> · {{ formatDuration(e.duration) }}</template></div>
@@ -128,10 +175,11 @@ onMounted(async () => {
             <th class="table-head">Duration</th>
             <th class="table-head">Status</th>
             <th class="table-head">Initiated by</th>
+            <th class="table-head w-8"><span class="sr-only">Open</span></th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="(e, idx) in items" :key="e.executionId" :style="{ '--i': idx }" class="animate-in hover:bg-surface-2 transition-colors cursor-pointer" @click="router.push(`/executions/${e.executionId}`)">
+          <tr v-for="(e, idx) in items" :key="e.executionId" :style="{ '--i': idx }" class="group animate-in hover:bg-surface-2 transition-colors cursor-pointer" :class="openRun === e.executionId ? 'bg-brand-soft/60' : ''" @click="showRun(e.executionId)">
             <td class="table-cell font-mono text-[12px] text-muted">{{ e.executionId }}</td>
             <td class="table-cell font-medium">
               {{ e.workflowName }}
@@ -143,6 +191,7 @@ onMounted(async () => {
             <td class="table-cell text-muted tabular-nums">{{ formatDuration(e.duration) }}</td>
             <td class="table-cell"><StatusBadge :status="e.status" /></td>
             <td class="table-cell text-muted text-[12px]">{{ e.initiatedBy === auth.profile?.uid ? 'You' : e.initiatedBy ?? (e.triggerType === 'schedule' ? 'Schedule' : 'External (webhook)') }}</td>
+            <td class="table-cell pr-3"><ChevronRight class="size-4 text-brand opacity-0 -translate-x-1 transition-[opacity,transform] duration-200 group-hover:opacity-100 group-hover:translate-x-0" /></td>
           </tr>
         </tbody>
       </table>
@@ -150,5 +199,7 @@ onMounted(async () => {
         <button class="btn-secondary" :disabled="loading" @click="load(true)">Load more</button>
       </div>
     </div>
+
+    <RunPanel :execution-id="openRun" @close="closeRun" />
   </div>
 </template>

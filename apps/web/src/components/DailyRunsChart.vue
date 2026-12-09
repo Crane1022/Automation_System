@@ -129,6 +129,8 @@ const tipLeft = computed(() => (hover.value === null ? 0 : ((pad.left + (hover.v
             :key="s.key"
             :d="s.d"
             :fill="s.key === 'success' ? 'var(--color-ok)' : s.key === 'failed' ? 'url(#wb-hatch)' : 'var(--color-line-strong)'"
+            class="wb-grow-bar"
+            :style="{ animationDelay: `${120 + b.i * 30}ms` }"
           />
           <text v-if="showLabel(b.i)" :x="b.x + barW / 2" :y="H - 8" text-anchor="middle" class="fill-subtle" font-size="10">{{ dayLabel(b.d.date) }}</text>
         </g>

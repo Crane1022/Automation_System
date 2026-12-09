@@ -1,0 +1,26 @@
+/*
+ * Start-up outline: shown the instant the page opens, before the app's code has loaded, and again by
+ * App.vue while sign-in is checked. Someone who was signed in on this device sees the app's outline
+ * (sidebar + grey placeholders); everyone else sees the logo. theme-init.js sets the two classes on <html>.
+ * Kept as a file (not inline) so a strict CSP can forbid inline styles.
+ */
+.wb-boot { position: fixed; inset: 0; display: flex; background: #f3f5f9; font-family: 'Inter Variable', ui-sans-serif, system-ui, sans-serif; }
+.dark .wb-boot { background: #0a1222; }
+.wb-boot-side { width: 232px; flex: none; background: #0f1a33; border-right: 1px solid #1d2a49; padding: 14px 16px; box-sizing: border-box; }
+.dark .wb-boot-side { background: #08101f; }
+.wb-boot-brand { display: flex; align-items: center; gap: 10px; height: 32px; margin-bottom: 26px; }
+.wb-boot-brand img { width: 28px; height: 28px; }
+.wb-boot-main { flex: 1; padding: 32px; box-sizing: border-box; max-width: 1280px; }
+.wb-boot-sk { border-radius: 6px; background: linear-gradient(90deg, #e9edf4 0%, #dde3ec 50%, #e9edf4 100%); background-size: 200% 100%; animation: wb-boot-shimmer 1.3s ease-in-out infinite; }
+.dark .wb-boot-sk { background-image: linear-gradient(90deg, #13213a 0%, #1b2c4b 50%, #13213a 100%); }
+.wb-boot-side .wb-boot-sk { background-image: linear-gradient(90deg, #17244a 0%, #1f2f5c 50%, #17244a 100%); height: 12px; margin: 0 0 20px 6px; }
+.wb-boot-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-top: 20px; }
+.wb-boot-logo { position: fixed; inset: 0; display: none; place-items: center; background: #f3f5f9; }
+.dark .wb-boot-logo { background: #0a1222; }
+.wb-boot-logo img { width: 40px; height: 40px; animation: wb-boot-breathe 1.6s ease-in-out infinite; }
+html:not(.wb-was-signed-in) .wb-boot { display: none; }
+html:not(.wb-was-signed-in) .wb-boot-logo { display: grid; }
+@media (max-width: 1023px) { .wb-boot-side { display: none; } .wb-boot-main { padding: 72px 16px 16px; } .wb-boot-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@keyframes wb-boot-shimmer { from { background-position: 150% 0; } to { background-position: -50% 0; } }
+@keyframes wb-boot-breathe { 0%, 100% { opacity: 0.55; transform: scale(0.96); } 50% { opacity: 1; transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { .wb-boot-sk, .wb-boot-logo img { animation: none; } }

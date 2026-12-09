@@ -64,8 +64,12 @@ const tone: Record<string, string> = { ok: 'bg-ok', warn: 'bg-warn', bad: 'bg-ba
 <template>
   <section class="space-y-4 mb-6" aria-label="Today">
     <!-- One sentence: all good, or how many things need someone -->
-    <div v-if="report" class="rounded-lg p-4 flex items-start gap-3" :class="count ? (urgent ? 'bg-bad-soft text-bad' : 'bg-warn-soft text-warn') : 'bg-ok-soft text-ok'">
-      <component :is="count ? AlertTriangle : CheckCircle2" class="size-5 shrink-0 mt-0.5" />
+    <div v-if="report" class="animate-in rounded-xl p-4 flex items-start gap-3 transition-colors duration-300" :class="count ? (urgent ? 'bg-bad-soft text-bad' : 'bg-warn-soft text-warn') : 'bg-ok-soft text-ok'">
+      <!-- All clear: a slow ring spreads from the tick, so the page reads as live -->
+      <span class="relative shrink-0 mt-0.5 size-5">
+        <span v-if="!count" class="absolute inset-[3px] rounded-full bg-current animate-ping-soft" aria-hidden="true" />
+        <component :is="count ? AlertTriangle : CheckCircle2" class="relative size-5" />
+      </span>
       <div>
         <div class="font-semibold text-[15px]">{{ count ? `${count} thing${count === 1 ? '' : 's'} need${count === 1 ? 's' : ''} your attention` : 'Everything is running normally' }}</div>
         <div class="text-[13px] text-ink/80">{{ count ? 'They are listed below, most urgent first, with what to do.' : 'No signed-out connections, no missed schedules and no unsolved failures in the last 24 hours.' }}</div>
@@ -75,7 +79,7 @@ const tone: Record<string, string> = { ok: 'bg-ok', warn: 'bg-warn', bad: 'bg-ba
 
     <!-- Health line -->
     <div v-if="report" class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-      <div v-for="c in checks" :key="c.label" class="card px-3 py-2.5 min-w-0">
+      <div v-for="(c, i) in checks" :key="c.label" class="animate-in card px-3 py-2.5 min-w-0" :style="{ '--i': i + 1 }">
         <div class="text-[11px] text-subtle">{{ c.label }}</div>
         <div class="flex items-center gap-2 text-[13px] font-medium mt-0.5"><span class="size-2 rounded-full shrink-0" :class="tone[c.tone]" /><span class="truncate">{{ c.value }}</span></div>
       </div>
@@ -106,8 +110,8 @@ const tone: Record<string, string> = { ok: 'bg-ok', warn: 'bg-warn', bad: 'bg-ba
         </div>
         <p v-if="!ranToday.length" class="px-4 py-4 text-[13px] text-muted">Nothing has run yet today.</p>
         <ul v-else>
-          <li v-for="e in ranToday" :key="e.executionId">
-            <RouterLink :to="`/executions/${e.executionId}`" class="flex items-start gap-3 px-4 py-2.5 border-b border-line hover:bg-surface-2">
+          <li v-for="(e, i) in ranToday" :key="e.executionId" class="animate-in" :style="{ '--i': i + 2 }">
+            <RouterLink :to="`/executions/${e.executionId}`" class="flex items-start gap-3 px-4 py-2.5 border-b border-line hover:bg-surface-2 transition-colors">
               <span class="text-[12px] text-subtle tabular-nums w-16 shrink-0 pt-0.5">{{ time(e.createdAt) }}</span>
               <div class="min-w-0 flex-1">
                 <div class="text-[13px] font-medium truncate">{{ e.workflowName }}</div>

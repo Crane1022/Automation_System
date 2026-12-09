@@ -6,9 +6,36 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Widebed Automation</title>
     <script src="/theme-init.js"></script>
+    <link rel="stylesheet" href="/boot.css" />
   </head>
   <body>
-    <div id="app"></div>
+    <!-- Start-up outline until the app mounts (replaced by Vue; same as src/components/ui/BootShell.vue) -->
+    <div id="app">
+    <div class="wb-boot" aria-busy="true" aria-label="Loading">
+      <div class="wb-boot-side">
+        <div class="wb-boot-brand"><img src="/favicon.svg" alt="" /></div>
+        <div class="wb-boot-sk" style="width: 40%"></div>
+        <div class="wb-boot-sk" style="width: 62%"></div>
+        <div class="wb-boot-sk" style="width: 74%"></div>
+        <div class="wb-boot-sk" style="width: 58%"></div>
+        <div class="wb-boot-sk" style="width: 66%"></div>
+        <div class="wb-boot-sk" style="width: 52%"></div>
+      </div>
+      <div class="wb-boot-main">
+        <div class="wb-boot-sk" style="height: 26px; width: 320px; max-width: 70%"></div>
+        <div class="wb-boot-sk" style="height: 14px; width: 440px; max-width: 90%; margin-top: 10px"></div>
+        <div class="wb-boot-sk" style="height: 64px; border-radius: 12px; margin-top: 26px"></div>
+        <div class="wb-boot-row">
+          <div class="wb-boot-sk" style="height: 104px; border-radius: 12px"></div>
+          <div class="wb-boot-sk" style="height: 104px; border-radius: 12px"></div>
+          <div class="wb-boot-sk" style="height: 104px; border-radius: 12px"></div>
+          <div class="wb-boot-sk" style="height: 104px; border-radius: 12px"></div>
+        </div>
+        <div class="wb-boot-sk" style="height: 240px; border-radius: 12px; margin-top: 20px"></div>
+      </div>
+    </div>
+    <div class="wb-boot-logo" aria-busy="true" aria-label="Loading"><img src="/favicon.svg" alt="" /></div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -2,6 +2,7 @@
 import { useAuthStore } from '@/stores/auth';
 import ToastHost from '@/components/ui/ToastHost.vue';
 import TopProgress from '@/components/ui/TopProgress.vue';
+import BootShell from '@/components/ui/BootShell.vue';
 
 const auth = useAuthStore();
 </script>
@@ -9,13 +10,8 @@ const auth = useAuthStore();
 <template>
   <TopProgress />
   <Transition name="page" mode="out-in">
-    <!-- Starting up: the logo breathes while sign-in is checked -->
-    <div v-if="!auth.ready" key="boot" class="h-full grid place-items-center">
-      <div class="flex flex-col items-center gap-3">
-        <img src="/favicon.svg" alt="" class="size-10 animate-pulse" />
-        <span class="dots text-subtle" aria-label="Loading"><span /><span /><span /></span>
-      </div>
-    </div>
+    <!-- Starting up: the app's outline (or the logo, for someone signed out) while sign-in is checked -->
+    <BootShell v-if="!auth.ready" key="boot" />
     <!-- RouterView sits inside a wrapper and owns its own Transition (Vue Router's rule). -->
     <div v-else key="app" class="h-full">
       <RouterView v-slot="{ Component, route }">

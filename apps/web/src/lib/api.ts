@@ -21,11 +21,15 @@ async function token(): Promise<string> {
 
 /** Small fetch wrapper: adds the Firebase ID token and turns errors into ApiError. */
 export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown; query?: Record<string, unknown>; quiet?: boolean } = {}): Promise<T> {
-  const end = track({ quiet: init.quiet });
+  // Anything but a read counts as a change, so its button can show a done tick.
+  const end = track({ quiet: init.quiet, changes: !!init.method && init.method !== 'GET' });
+  let ok = false;
   try {
-    return await request<T>(path, init);
+    const out = await request<T>(path, init);
+    ok = true;
+    return out;
   } finally {
-    end();
+    end(ok);
   }
 }
 

@@ -1,0 +1,2436 @@
+diff --git a/apps/api/src/routes/cron-public.ts b/apps/api/src/routes/cron-public.ts
+index acf7098..395eab5 100644
+--- a/apps/api/src/routes/cron-public.ts
++++ b/apps/api/src/routes/cron-public.ts
+@@ -4,6 +4,7 @@ import type { AppContext } from '../context.js';
+ import { ah } from '../middleware/errors.js';
+ import { rateLimit } from '../middleware/rate-limit.js';
+ import { runDueSchedules } from '../services/schedule-tick.js';
++import { recordCronVisit } from '../services/attention.js';
+ 
+ function sameSecret(given: string, expected: string) {
+   const a = crypto.createHash('sha256').update(given).digest();
+@@ -29,6 +30,8 @@ export function cronRouter(ctx: AppContext) {
+     if (!secret || !given || !sameSecret(given, secret)) return res.status(404).json(notFound);
+ 
+     const result = await runDueSchedules(ctx, { catchUpMs: ctx.config.cronCatchUpMs, waitMs: ctx.config.cronWaitMs });
++    // Remember the visit, so the home page can warn staff when the outside timer stops calling.
++    await recordCronVisit(ctx, { started: result.runs.filter((x) => !x.alreadyStarted).length, errors: result.errors.length }).catch((err) => console.error('[cron] could not record the visit:', (err as Error).message));
+     if (result.runs.length || result.errors.length || result.closedStuckRuns) console.log('[cron] run-schedules', JSON.stringify(result));
+     res.setHeader('Cache-Control', 'no-store');
+     res.json({ ok: result.errors.length === 0, ...result });
+diff --git a/apps/api/src/routes/misc.ts b/apps/api/src/routes/misc.ts
+index 36c908c..e64cc97 100644
+--- a/apps/api/src/routes/misc.ts
++++ b/apps/api/src/routes/misc.ts
+@@ -12,6 +12,7 @@ import { SystemService, validTimeZone } from '../services/system-service.js';
+ import { exportWorkflow } from '../services/workflow-transfer.js';
+ import { BACKUP_FORMAT, type PersonSummary } from '@widebed/shared';
+ import { scopeFilter } from './executions.js';
++import { buildAttention, findMissedRuns, timerStatus } from '../services/attention.js';
+ import { canViewWorkflow } from '@widebed/shared';
+ import { nextRun, scheduleNodes } from '../services/scheduler.js';
+ 
+@@ -177,6 +178,11 @@ export function dashboardRouter(ctx: AppContext) {
+       recent: recent.items,
+     });
+   }));
++  /** GET /api/dashboard/attention — what needs attention, the timer, missed runs and what's coming up (plain words). */
++  r.get('/attention', ah(async (req, res) => {
++    res.setHeader('Cache-Control', 'no-store');
++    res.json(await buildAttention(ctx, req.user!));
++  }));
+   /** GET /api/dashboard/daily?days=14&tz=Asia/Kuala_Lumpur — runs per day for the Overview chart. */
+   r.get('/daily', ah(async (req, res) => {
+     const q = dailyQuerySchema.parse(req.query);
+@@ -302,7 +308,17 @@ export function schedulesRouter(ctx: AppContext) {
+       }
+     }
+     items.sort((a, b) => (a.nextRunAt ?? '9999').localeCompare(b.nextRunAt ?? '9999'));
+-    res.json({ items, mode: ctx.scheduler.mode });
++    // Last real run of each scheduled workflow, the timer's health and runs that never started.
++    const lastRuns: Record<string, { executionId: string; status: string; createdAt: string; summary: string | null }> = {};
++    const seesRuns = (department: string | null) => hasPermission(user, 'execution.viewAll') || (hasPermission(user, 'execution.viewDepartment') && !!user.department && department === user.department);
++    for (const wfId of new Set(items.filter((i) => seesRuns(i.department)).map((i) => i.workflowId))) {
++      // The newest runs of this workflow (an index that already exists), then the newest scheduled one.
++      const page = await ctx.repos.executions.list({ workflowId: wfId }, 20);
++      const e = page.items.find((x) => x.triggerType === 'schedule');
++      if (e) lastRuns[wfId] = { executionId: e.executionId, status: e.status, createdAt: e.createdAt, summary: e.summary ?? null };
++    }
++    const visible = (await ctx.repos.workflows.listActive(1000)).filter((wf) => canViewWorkflow(user, wf));
++    res.json({ items, mode: ctx.scheduler.mode, timer: await timerStatus(ctx), missed: await findMissedRuns(ctx, visible), lastRuns });
+   }));
+   return r;
+ }
+diff --git a/apps/api/src/services/attention.ts b/apps/api/src/services/attention.ts
+new file mode 100644
+index 0000000..314789c
+--- /dev/null
++++ b/apps/api/src/services/attention.ts
+@@ -0,0 +1,211 @@
++import cronParser from 'cron-parser';
++import type { AppUser, AttentionItem, AttentionReport, ConnectionProblem, CronHeartbeat, Credential, FailureGroup, MissedRun, TimerStatus, UpcomingRun, Workflow } from '@widebed/shared';
++import { canViewWorkflow, describeSchedule, explainError, scheduleCron, PROVIDER_LABELS } from '@widebed/shared';
++import type { ScheduleConfig } from '@widebed/nodes';
++import type { AppContext } from '../context.js';
++import { scopeFilter } from '../routes/executions.js';
++import { deterministicId } from '../lib/ids.js';
++import { nextRun, onceAt, scheduleNodes } from './scheduler.js';
++
++/**
++ * "What needs attention" for the home page and the Schedules page, in plain words.
++ *
++ * It looks at four things staff care about:
++ *  1. The schedule timer (cron-job.org on Vercel): when did it last call?
++ *  2. Connections that are signed out or broken (e.g. Gmail after Google ends the sign-in).
++ *  3. Scheduled runs that should have happened but did not (missed runs).
++ *  4. Published workflows that failed in the last 24 hours.
++ */
++
++/** Settings key where the timer link records each visit. */
++export const CRON_HEARTBEAT_KEY = 'cronHeartbeat';
++/** cron-job.org calls every 5 minutes; three missed calls in a row means something is wrong. */
++export const TIMER_LATE_AFTER_MS = 15 * 60_000;
++/** A scheduled run is "missed" when it has not started this long after its time. */
++export const MISSED_AFTER_MS = 20 * 60_000;
++/** How far back missed runs are looked for. */
++export const MISSED_LOOKBACK_MS = 48 * 3_600_000;
++
++export async function recordCronVisit(ctx: AppContext, visit: Omit<CronHeartbeat, 'lastCheckAt'>, now = Date.now()) {
++  const value: CronHeartbeat = { lastCheckAt: new Date(now).toISOString(), ...visit };
++  await ctx.repos.settings.set(CRON_HEARTBEAT_KEY, value);
++}
++
++export async function timerStatus(ctx: AppContext, now = Date.now()): Promise<TimerStatus> {
++  if (!ctx.config.cronSecret) return { kind: 'built-in', state: 'ok', lastCheckAt: null };
++  const hb = await ctx.repos.settings.get<CronHeartbeat>(CRON_HEARTBEAT_KEY).catch(() => null);
++  if (!hb?.lastCheckAt) return { kind: 'outside', state: 'never', lastCheckAt: null };
++  const late = now - Date.parse(hb.lastCheckAt) > TIMER_LATE_AFTER_MS;
++  return { kind: 'outside', state: late ? 'late' : 'ok', lastCheckAt: hb.lastCheckAt };
++}
++
++/** The occurrences of a schedule between `from` and `to` (ms), newest first, at most `max`. Interval schedules are left out. */
++export function occurrencesBetween(cfg: ScheduleConfig, from: number, to: number, max = 20): number[] {
++  if (cfg.mode === 'interval') return [];
++  if (cfg.mode === 'once') {
++    const at = onceAt(cfg);
++    return at !== null && at >= from && at <= to ? [at] : [];
++  }
++  const pattern = scheduleCron(cfg);
++  if (!pattern) return [];
++  const out: number[] = [];
++  const it = cronParser.parseExpression(pattern, { tz: cfg.timezone, currentDate: new Date(to + 1) });
++  while (out.length < max) {
++    let at: number;
++    try {
++      at = it.prev().getTime();
++    } catch {
++      break;
++    }
++    if (at < from) break;
++    out.push(at);
++  }
++  return out;
++}
++
++/**
++ * Scheduled occurrences that never started. Every scheduled start uses the id
++ * deterministicId('exe', workflowId, 'sched:<nodeId>:<time>'), so a missing run is a missing id.
++ * Only for the built-in timer and the outside timer link (Redis uses other ids).
++ */
++export async function findMissedRuns(ctx: AppContext, workflows: Workflow[], now = Date.now()): Promise<MissedRun[]> {
++  if (ctx.scheduler.mode !== 'in-process') return [];
++  const out: MissedRun[] = [];
++  for (const wf of workflows) {
++    if (!wf.publishedVersionId) continue;
++    const version = await ctx.repos.versions.get(wf.publishedVersionId);
++    const publishedAt = version?.publishedAt ? Date.parse(version.publishedAt) : 0;
++    for (const { node, cfg } of scheduleNodes(version)) {
++      const from = Math.max(now - MISSED_LOOKBACK_MS, publishedAt);
++      const due = occurrencesBetween(cfg, from, now - MISSED_AFTER_MS);
++      const missing: number[] = [];
++      for (const at of due) {
++        const id = deterministicId('exe', wf.workflowId, `sched:${node.id}:${at}`);
++        if (!(await ctx.repos.executions.get(id))) missing.push(at);
++      }
++      if (missing.length) {
++        // Someone ran it by hand after the missed time ("Run it now"): that covers the earlier occurrences.
++        const later = await ctx.repos.executions.list({ workflowId: wf.workflowId, from: new Date(missing[missing.length - 1]!).toISOString() }, 20);
++        const lastReal = Math.max(0, ...later.items.filter((e) => !e.isTestRun && e.triggerType !== 'schedule').map((e) => Date.parse(e.createdAt)));
++        const stillMissing = missing.filter((at) => at > lastReal);
++        if (!stillMissing.length) continue;
++        missing.length = 0;
++        missing.push(...stillMissing);
++        out.push({
++          nodeId: node.id,
++          workflowId: wf.workflowId,
++          workflowName: wf.name,
++          nodeName: node.name,
++          schedule: describeSchedule(cfg),
++          scheduledFor: new Date(missing[0]!).toISOString(),
++          count: missing.length,
++        });
++      }
++    }
++  }
++  return out;
++}
++
++/** Which workflows use a connection (step connection or a connection picked inside a step's settings). */
++function usesCredential(wfNodes: { credentialId?: string | null; config?: Record<string, unknown> }[], id: string) {
++  return wfNodes.some((n) => n.credentialId === id || Object.values(n.config ?? {}).some((v) => v === id));
++}
++
++export async function buildAttention(ctx: AppContext, user: AppUser, now = Date.now()): Promise<AttentionReport> {
++  const active = (await ctx.repos.workflows.listActive(1000)).filter((wf) => canViewWorkflow(user, wf));
++  const versions = new Map<string, Awaited<ReturnType<typeof ctx.repos.versions.get>>>();
++  for (const wf of active) if (wf.publishedVersionId) versions.set(wf.workflowId, await ctx.repos.versions.get(wf.publishedVersionId));
++
++  // 1. Timer
++  const timer = await timerStatus(ctx, now);
++
++  // 2. Connections with a problem, and the live workflows that use them
++  const creds: Credential[] = await ctx.credentials.listVisible(user);
++  const connections: ConnectionProblem[] = creds
++    .filter((c) => c.status === 'error')
++    .map((c) => ({
++      credentialId: c.credentialId,
++      name: c.name,
++      kind: PROVIDER_LABELS[c.provider] ?? c.provider,
++      problem: c.lastTestResult ?? 'It needs to be reconnected.',
++      usedBy: active.filter((wf) => usesCredential(versions.get(wf.workflowId)?.nodes ?? [], c.credentialId)).map((wf) => ({ workflowId: wf.workflowId, name: wf.name })),
++    }));
++
++  // 3. Missed scheduled runs
++  const missed = await findMissedRuns(ctx, active, now);
++
++  // 4. Failed real runs in the last 24 hours (tests left out)
++  const since = new Date(now - 86_400_000).toISOString();
++  const failedPage = await ctx.repos.executions.list(scopeFilter(user, { status: 'failed', from: since }), 100);
++  const groups = new Map<string, FailureGroup>();
++  for (const e of failedPage.items) {
++    if (e.isTestRun) continue;
++    const g = groups.get(e.workflowId);
++    if (g) {
++      g.count++;
++      continue;
++    }
++    // Newest first: the first one seen is the latest.
++    groups.set(e.workflowId, { workflowId: e.workflowId, workflowName: e.workflowName, count: 1, lastExecutionId: e.executionId, lastAt: e.createdAt, title: explainError(e.errorSummary).title });
++  }
++  // A workflow that failed and then succeeded later no longer needs attention.
++  const failures: FailureGroup[] = [];
++  for (const g of groups.values()) {
++    // Not narrowed to the viewer's runs: only used to decide whether to show the failure (and needs no extra index).
++    const later = await ctx.repos.executions.list({ workflowId: g.workflowId, status: 'success', from: g.lastAt }, 5);
++    if (!later.items.some((e) => !e.isTestRun && e.createdAt > g.lastAt)) failures.push(g);
++  }
++
++  // Coming up
++  const upcoming: UpcomingRun[] = [];
++  for (const wf of active) {
++    for (const { cfg } of scheduleNodes(versions.get(wf.workflowId) ?? null)) {
++      const at = nextRun(cfg, now);
++      upcoming.push({ workflowId: wf.workflowId, workflowName: wf.name, schedule: describeSchedule(cfg), nextRunAt: at === null ? null : new Date(at).toISOString() });
++    }
++  }
++  upcoming.sort((a, b) => (a.nextRunAt ?? '9999').localeCompare(b.nextRunAt ?? '9999'));
++
++  return { generatedAt: new Date(now).toISOString(), timer, connections, missed, failures, upcoming: upcoming.slice(0, 6), items: attentionItems(timer, connections, missed, failures, upcoming.length > 0) };
++}
++
++/** The "Needs your attention" list, most urgent first. Times are left to the page (it knows the viewer's time zone). */
++export function attentionItems(timer: TimerStatus, connections: ConnectionProblem[], missed: MissedRun[], failures: FailureGroup[], hasSchedules: boolean): AttentionItem[] {
++  const items: AttentionItem[] = [];
++  if (timer.kind === 'outside' && timer.state !== 'ok' && hasSchedules) {
++    items.push({
++      severity: 'urgent',
++      title: timer.state === 'never' ? 'The schedule timer has never checked in' : 'The schedule timer has stopped checking in',
++      detail: timer.state === 'never'
++        ? 'Scheduled workflows (like the Tenant Reminder) only start when the outside timer service (cron-job.org) calls this system. No call has been recorded yet.'
++        : 'Scheduled workflows (like the Tenant Reminder) will not start until the outside timer service (cron-job.org) calls again. Check that the job is switched on there.',
++      actions: [{ label: 'Open Schedules', to: '/schedules' }],
++    });
++  }
++  for (const c of connections) {
++    const users = c.usedBy.map((w) => w.name);
++    items.push({
++      severity: users.length ? 'urgent' : 'check',
++      title: `“${c.name}” is ${/google/i.test(c.kind) ? 'signed out' : 'not working'}`,
++      detail: `${explainError(c.problem).kind === 'google_signed_out' ? 'Google ended the sign-in.' : c.problem} ${users.length ? `Used by: ${users.join(', ')}. These workflows will fail until it is reconnected.` : 'No live workflow uses it right now.'}`,
++      actions: [{ label: 'Reconnect on Credentials', to: '/credentials' }],
++    });
++  }
++  for (const m of missed) {
++    items.push({
++      severity: 'urgent',
++      title: `${m.workflowName} did not run on time`,
++      detail: `${m.count === 1 ? 'One scheduled run' : `${m.count} scheduled runs`} in the last 2 days did not start (${m.schedule.toLowerCase()}). You can run it now from the workflow page.`,
++      actions: [{ label: 'Open Schedules', to: '/schedules' }, { label: 'Open the workflow', to: `/workflows/${m.workflowId}/edit` }],
++    });
++  }
++  for (const f of failures) {
++    items.push({
++      severity: 'check',
++      title: `${f.workflowName} failed${f.count > 1 ? ` ${f.count} times` : ''} in the last 24 hours`,
++      detail: `${f.title}.`,
++      actions: [{ label: 'See what happened', to: `/executions/${f.lastExecutionId}` }],
++    });
++  }
++  return items.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'urgent' ? -1 : 1));
++}
+diff --git a/apps/api/src/services/credential-service.ts b/apps/api/src/services/credential-service.ts
+index d99b767..67e4795 100644
+--- a/apps/api/src/services/credential-service.ts
++++ b/apps/api/src/services/credential-service.ts
+@@ -560,6 +560,21 @@ export class CredentialService {
+         write();
+         await db.doc(checkDoc(path)).delete();
+       }),
++      nextNumber: (path, field, start, opts) => wrap(async () => {
++        const ref = db.doc(checkDoc(path));
++        const read = (snap: FirebaseFirestore.DocumentSnapshot) => {
++          const v = Number(snap.exists ? snap.get(field) : NaN);
++          return Number.isFinite(v) && v >= 0 ? Math.floor(v) : start;
++        };
++        if (opts?.peek) return read(await ref.get());
++        write();
++        // One transaction: Firestore retries it if another run changed the counter in between.
++        return db.runTransaction(async (tx) => {
++          const n = read(await tx.get(ref));
++          tx.set(ref, { [field]: n + 1 }, { merge: true });
++          return n;
++        });
++      }),
+     };
+   }
+ 
+diff --git a/apps/api/src/services/execution-service.ts b/apps/api/src/services/execution-service.ts
+index 4ca6a0a..9804a74 100644
+--- a/apps/api/src/services/execution-service.ts
++++ b/apps/api/src/services/execution-service.ts
+@@ -8,7 +8,8 @@ import type {
+   Workflow,
+   WorkflowDefinition,
+ } from '@widebed/shared';
+-import { MAX_SUBWORKFLOW_DEPTH, TERMINAL_STATUSES, WORKFLOW_FAILED_EVENT, WORKFLOW_SCHEMA_VERSION, customStepVisible, redactSecrets, searchTokensOf } from '@widebed/shared';
++import { MAX_SUBWORKFLOW_DEPTH, TERMINAL_STATUSES, WORKFLOW_FAILED_EVENT, WORKFLOW_SCHEMA_VERSION, customStepVisible, redactSecrets, searchTokensOf, summarizeRun } from '@widebed/shared';
++import type { RunSummaryStep } from '@widebed/shared';
+ import type { RunResult } from '@widebed/engine';
+ import { readFileContent } from './text-extract.js';
+ import { createHash } from 'node:crypto';
+@@ -325,10 +326,12 @@ export class ExecutionService {
+     this.emit({ type: 'execution.status', executionId: id, status });
+   }
+ 
+-  private async finalize(id: string, status: 'success' | 'failed' | 'cancelled', errorSummary: string | null, startedAt: string | null, stepCount?: number) {
++  private async finalize(id: string, status: 'success' | 'failed' | 'cancelled', errorSummary: string | null, startedAt: string | null, stepCount?: number, summary?: string) {
+     const completedAt = nowIso();
+     const duration = startedAt ? Date.parse(completedAt) - Date.parse(startedAt) : 0;
+-    await this.deps.repos.executions.update(id, { status, errorSummary, completedAt, duration, ...(stepCount !== undefined ? { stepCount } : {}) });
++    // A plain sentence for the run history; runs that end without step data get one from the error alone.
++    const plain = summary ?? summarizeRun({ status, errorSummary, steps: [] });
++    await this.deps.repos.executions.update(id, { status, errorSummary, summary: plain, completedAt, duration, ...(stepCount !== undefined ? { stepCount } : {}) });
+     this.emit({ type: 'execution.status', executionId: id, status, errorSummary, duration });
+     if (status === 'failed' && this.failureHook) void this.failureHook(id).catch(() => undefined);
+     if (status === 'failed') void this.startErrorWorkflows(id).catch((err) => console.error('[error workflows]', (err as Error).message));
+@@ -563,14 +566,17 @@ export class ExecutionService {
+ 
+       await repos.executions.update(executionId, keepForLater(exec, result)).catch((err) => console.error('[executions] could not keep search data', (err as Error).message));
+ 
++      const failedStep = result.steps.find((s) => s.nodeId === result.failedNodeId);
++      const plain = (status: 'success' | 'failed' | 'cancelled', errorSummary: string | null) =>
++        summarizeRun({ status, errorSummary, steps: summaryStepsOf(result), failedStepName: failedStep?.nodeName ?? null });
+       if (result.status === 'cancelled' && timedOut) {
+-        await this.finalize(executionId, 'failed', `Execution timed out after ${effectiveTimeout} ms`, startedAt, stepCount);
++        const msg = `Execution timed out after ${effectiveTimeout} ms`;
++        await this.finalize(executionId, 'failed', msg, startedAt, stepCount, plain('failed', msg));
+       } else if (result.status === 'success') {
+-        await this.finalize(executionId, 'success', null, startedAt, stepCount);
++        await this.finalize(executionId, 'success', null, startedAt, stepCount, plain('success', null));
+       } else {
+-        const failed = result.steps.find((s) => s.nodeId === result.failedNodeId);
+-        const summary = result.status === 'cancelled' ? 'Cancelled by user' : `${failed?.nodeName ?? 'Node'}: ${result.error?.message ?? 'failed'}`;
+-        await this.finalize(executionId, result.status, summary, startedAt, stepCount);
++        const summary = result.status === 'cancelled' ? 'Cancelled by user' : `${failedStep?.nodeName ?? 'Node'}: ${result.error?.message ?? 'failed'}`;
++        await this.finalize(executionId, result.status, summary, startedAt, stepCount, plain(result.status, summary));
+       }
+       return { result, definition };
+     } catch (err) {
+@@ -584,6 +590,22 @@ export class ExecutionService {
+   }
+ }
+ 
++/**
++ * The steps of a finished run, with how many items each passed on, for the plain-language summary.
++ * Steps reused from an earlier run ("start again from the failed step") are left out: they did not
++ * send anything this time.
++ */
++export function summaryStepsOf(result: RunResult): RunSummaryStep[] {
++  return result.steps
++    .filter((s) => !(s.outputData && typeof s.outputData === 'object' && (s.outputData as Record<string, unknown>).reusedFromEarlierRun))
++    .map((s) => ({
++      nodeName: s.nodeName,
++      nodeType: s.nodeType,
++      status: s.status,
++      itemCount: Object.entries(result.outputs[s.nodeId] ?? {}).filter(([handle]) => handle !== 'preview' && handle !== 'error').reduce((n, [, items]) => n + items.length, 0),
++    }));
++}
++
+ /** The largest kept step results for “start again from the failed step”. Bigger runs can only be retried from the start. */
+ export const MAX_RESUME_BYTES = 600 * 1024;
+ 
+@@ -651,6 +673,8 @@ export function safeTestFirestore(access: FirestoreAccess): FirestoreAccess {
+     },
+     async update() {},
+     async delete() {},
++    // Only look at the counter: the number is not used up.
++    ...(access.nextNumber ? { nextNumber: (p: string, f: string, start: number) => access.nextNumber!(p, f, start, { peek: true }) } : {}),
+   };
+ }
+ 
+diff --git a/apps/api/src/services/system-service.ts b/apps/api/src/services/system-service.ts
+index 47dc528..f0c2bb7 100644
+--- a/apps/api/src/services/system-service.ts
++++ b/apps/api/src/services/system-service.ts
+@@ -1,5 +1,5 @@
+ import type { DailyRunStats, SystemSettings } from '@widebed/shared';
+-import { DEFAULT_SYSTEM_SETTINGS } from '@widebed/shared';
++import { DEFAULT_SYSTEM_SETTINGS, explainError } from '@widebed/shared';
+ import type { Repositories, StoredExecution } from '../repositories/types.js';
+ import type { CredentialService } from './credential-service.js';
+ 
+@@ -58,10 +58,16 @@ export class SystemService {
+ 
+   private alertBody(exec: StoredExecution, name?: string) {
+     const base = (this.d.webBaseUrl ?? this.d.publicBaseUrl).replace(/\/$/, '');
++    const plain = explainError(exec.errorSummary);
+     return [
+       `The workflow "${name ?? exec.workflowId}" did not finish.`,
+       '',
+-      `What went wrong: ${exec.errorSummary ?? 'unknown error'}`,
++      ...(exec.summary ? [`What happened: ${exec.summary}`] : []),
++      `Why: ${plain.title}. ${plain.why}`,
++      'What to do:',
++      ...plain.todo.map((t, i) => `  ${i + 1}. ${t.text}`),
++      '',
++      `Original error message (for IT): ${exec.errorSummary ?? 'unknown error'}`,
+       `Started by: ${exec.triggerType}`,
+       `When: ${exec.completedAt ?? exec.createdAt}`,
+       '',
+diff --git a/apps/api/test/fake-firestore.ts b/apps/api/test/fake-firestore.ts
+index cc293b0..4896366 100644
+--- a/apps/api/test/fake-firestore.ts
++++ b/apps/api/test/fake-firestore.ts
+@@ -7,10 +7,11 @@ type Data = Record<string, any>;
+ export function createFakeFirestore() {
+   const docs = new Map<string, Data>();
+   let auto = 0;
++  let lock: Promise<void> = Promise.resolve();
+ 
+   const snap = (path: string) => {
+     const data = docs.get(path);
+-    return { id: path.split('/').pop()!, exists: data !== undefined, data: () => (data ? structuredClone(data) : undefined), ref: { path } };
++    return { id: path.split('/').pop()!, exists: data !== undefined, data: () => (data ? structuredClone(data) : undefined), get: (f: string) => data?.[f], ref: { path } };
+   };
+   const docRef = (path: string) => ({
+     id: path.split('/').pop()!,
+@@ -56,6 +57,15 @@ export function createFakeFirestore() {
+       return [];
+     },
+     settings() {},
++    /** Runs one at a time, like a real transaction would appear to. */
++    async runTransaction<T>(fn: (tx: any) => Promise<T>): Promise<T> {
++      const run = lock.then(() => fn({
++        get: (ref: { path: string }) => Promise.resolve(snap(ref.path)),
++        set: (ref: { path: string }, d: Data, o?: { merge?: boolean }) => void docs.set(ref.path, o?.merge ? { ...(docs.get(ref.path) ?? {}), ...structuredClone(d) } : structuredClone(d)),
++      }));
++      lock = run.then(() => undefined, () => undefined);
++      return run;
++    },
+   };
+   return { db: db as any, docs };
+ }
+diff --git a/apps/api/test/shortzy.test.ts b/apps/api/test/shortzy.test.ts
+index c219fe8..8e04e0c 100644
+--- a/apps/api/test/shortzy.test.ts
++++ b/apps/api/test/shortzy.test.ts
+@@ -39,6 +39,7 @@ function setup(counterNext: number | null, existing: Record<string, unknown>[] =
+   const writes: { op: string; path: string; data: Record<string, unknown> }[] = [];
+   const sheetReads: string[] = [];
+   const store: Record<string, Record<string, unknown>> = {};
++  let counter = counterNext;
+   const http = {
+     async request(req: { url: string }) {
+       const u = new URL(req.url);
+@@ -62,6 +63,13 @@ function setup(counterNext: number | null, existing: Record<string, unknown>[] =
+       return { id: docId!, path: p };
+     },
+     update: async (p: string, data: Record<string, unknown>) => void writes.push({ op: 'update', path: p, data }),
++    // The real one is a database transaction (credential-service.ts): take the number, move the counter up.
++    nextNumber: async (p: string, field: string, start: number) => {
++      const n = counter ?? start;
++      counter = n + 1;
++      writes.push({ op: 'update', path: p, data: { [field]: counter } });
++      return n;
++    },
+   };
+   return { writes, sheetReads, http, fsAccess };
+ }
+@@ -100,13 +108,15 @@ describe('Shortzy (KL Short Stay chat box)', () => {
+     expect(writes).toEqual([]);
+   });
+ 
+-  it('“Contact me?: Yes” saves a PMS tenant lead with the next LD number, the contact and the counter', async () => {
++  it('“Contact me?: Yes” takes the next LD number safely, then saves the PMS tenant lead and the contact', async () => {
+     const form = 'Contact me?: Yes, please contact me\nLooking for: 2 Bedroom near KLCC\nCheck-in date: 2026-12-20\nHow long: Monthly stay\nBudget: RM 4,000';
+     const { r, replies, writes } = await run({ action: 'message', message: form, sessionId: 'z2', page: 'https://shortstay.com.my/', profile },
+       ['{"reply":"Thank you, Neo! Our team will contact you soon.\\n[[lead: Looking for: 2 Bedroom KLCC; Guests: 3; Note: Family of 3, monthly stay.]]"}']);
+     expect(r.status).toBe('success');
+     expect(replies).toEqual([{ reply: 'Thank you, Neo! Our team will contact you soon.' }]);
+-    expect(writes.map((w) => `${w.op} ${w.path}`)).toEqual(['create offlineInquiries/LD-0007', 'create offlineInquiries/LD-0007/private/main', 'update counters/offlineInquiries']);
++    expect(writes.map((w) => `${w.op} ${w.path}`)).toEqual(['update counters/offlineInquiries', 'create offlineInquiries/LD-0007', 'create offlineInquiries/LD-0007/private/main']);
++    expect(writes[0]!.data).toEqual({ next: 8 });
++    writes.shift();
+     expect(writes[0]!.data).toMatchObject({
+       lookingFor: '2 Bedroom near KLCC · Monthly stay · from 2026-12-20 · 3 guests', source: 'Website chat', budget: 'RM 4,000', status: 'new',
+       assignedToUid: null, loggedByName: 'Shortzy (website chat)', bookingId: null, note: 'Family of 3, monthly stay.', sessionId: 'z2',
+@@ -114,7 +124,6 @@ describe('Shortzy (KL Short Stay chat box)', () => {
+     });
+     expect((writes[0]!.data.history as any[])[0]).toMatchObject({ by: 'Shortzy', text: 'Logged by Shortzy from the shortstay.com.my chat: Family of 3, monthly stay.' });
+     expect(writes[1]!.data).toEqual({ contactName: 'Neo', phone: '+60111604824', phoneKey: '60111604824', email: 'neo@example.com' });
+-    expect(writes[2]!.data).toEqual({ next: 8 });
+   });
+ 
+   it('a second “yes” in the same chat adds no second lead; no counter yet starts at LD-0001', async () => {
+@@ -122,18 +131,21 @@ describe('Shortzy (KL Short Stay chat box)', () => {
+     expect(t.writes).toEqual([]);
+     expect(t.replies).toEqual([{ reply: 'Thanks!' }]);
+     t = await run({ action: 'message', message: 'Contact me?: Yes, please contact me', sessionId: 'z4', profile }, ['{"reply":"Thanks!"}'], setup(null));
+-    expect(t.writes.map((w) => w.path)).toEqual(['offlineInquiries/LD-0001', 'offlineInquiries/LD-0001/private/main', 'counters/offlineInquiries']);
+-    expect(t.writes[0]!.data.lookingFor).toBe('Asked in the website chat');
++    expect(t.writes.map((w) => w.path)).toEqual(['counters/offlineInquiries', 'offlineInquiries/LD-0001', 'offlineInquiries/LD-0001/private/main']);
++    expect(t.writes[1]!.data.lookingFor).toBe('Asked in the website chat');
+   });
+ 
+-  it('a taken LD number saves nothing else and still replies', async () => {
++  it('a taken LD number saves no lead, still replies, and the next visitor gets the next number', async () => {
+     const env = setup(7);
+     await env.fsAccess.create('offlineInquiries', {}, 'LD-0007');
+     env.writes.length = 0;
+     const { r, replies, writes } = await run({ action: 'message', message: 'Contact me?: Yes, please contact me', sessionId: 'z5', profile }, ['{"reply":"Thanks!"}'], env);
+     expect(r.status).toBe('success');
+     expect(replies).toEqual([{ reply: 'Thanks!' }]);
+-    expect(writes).toEqual([]);
++    // Only the counter moved (LD-0007 was used up), so the counter cannot get stuck on a taken number.
++    expect(writes.map((w) => `${w.op} ${w.path}`)).toEqual(['update counters/offlineInquiries']);
++    const next = await run({ action: 'message', message: 'Contact me?: Yes, please contact me', sessionId: 'z5b', profile }, ['{"reply":"Thanks!"}'], env);
++    expect(next.writes.map((w) => `${w.op} ${w.path}`)).toContain('create offlineInquiries/LD-0008');
+   });
+ 
+   it('“No, thanks” saves nothing; End chat forgets the conversation', async () => {
+diff --git a/apps/api/test/staff-clarity.test.ts b/apps/api/test/staff-clarity.test.ts
+new file mode 100644
+index 0000000..253b084
+--- /dev/null
++++ b/apps/api/test/staff-clarity.test.ts
+@@ -0,0 +1,240 @@
++/**
++ * Phase 1 "easy for staff" (2 Dec 2026): plain-language errors and run summaries, the
++ * schedule-timer heartbeat, missed scheduled runs, "what needs attention", and the safe
++ * lead counter (Firebase Next Number).
++ */
++import crypto from 'node:crypto';
++import request from 'supertest';
++import { beforeAll, describe, expect, it } from 'vitest';
++import type { WorkflowDefinition, WorkflowNode } from '@widebed/shared';
++import { explainError, summarizeRun } from '@widebed/shared';
++import { loadConfig } from '../src/config.js';
++import { buildContext, startProcessing } from '../src/bootstrap.js';
++import { createApp } from '../src/create-app.js';
++import { createMemoryRepositories } from '../src/repositories/memory.js';
++import type { TokenVerifier } from '../src/auth/verifier.js';
++import { findMissedRuns, recordCronVisit, timerStatus, TIMER_LATE_AFTER_MS, occurrencesBetween } from '../src/services/attention.js';
++import { runDueSchedules } from '../src/services/schedule-tick.js';
++import { scheduleTriggerSchema } from '@widebed/nodes';
++import { createFakeFirestore } from './fake-firestore.js';
++
++const SECRET = 'test-cron-secret-0123456789abcdef';
++const verifier: TokenVerifier = {
++  async verify(token) {
++    if (token !== 'tok-boss') throw new Error('bad token');
++    return { uid: 'boss', email: 'boss@widebed.com', name: 'boss', emailVerified: false };
++  },
++};
++const as = { Authorization: 'Bearer tok-boss' };
++const config = loadConfig({
++  NODE_ENV: 'test',
++  FIREBASE_PROJECT_ID: 'widebed-automation',
++  ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64'),
++  PUBLIC_BASE_URL: 'https://automation.test',
++  RATE_LIMIT_PER_MINUTE: '10000',
++  CRON_SECRET: SECRET,
++  CRON_WAIT_SECONDS: '5',
++} as any);
++const repos = createMemoryRepositories();
++const fake = createFakeFirestore();
++const ctx = buildContext(config, repos, verifier, { credentialOverrides: { connectFirestore: () => fake.db } });
++startProcessing(ctx);
++const app = createApp(ctx);
++
++const n = (id: string, type: string, cfg: Record<string, unknown> = {}, extra: Partial<WorkflowNode> = {}): WorkflowNode => ({ id, type, name: id, position: { x: 0, y: 0 }, config: cfg, ...extra });
++async function activeWorkflow(name: string, def: WorkflowDefinition) {
++  const id = (await request(app).post('/api/workflows').set(as).send({ name })).body.workflowId as string;
++  await request(app).put(`/api/workflows/${id}/draft`).set(as).send({ definition: def });
++  const pub = await request(app).post(`/api/workflows/${id}/publish`).set(as);
++  expect(pub.status).toBeLessThan(300);
++  await request(app).post(`/api/workflows/${id}/activate`).set(as);
++  return id;
++}
++const daily9 = { mode: 'daily', time: '09:00', timezone: 'Asia/Kuala_Lumpur' };
++/** Pretend the live version was published long ago, so earlier occurrences count. */
++const longAgo = new Set<string>();
++const getVersion = repos.versions.get.bind(repos.versions);
++repos.versions.get = async (id) => {
++  const v = await getVersion(id);
++  if (v && longAgo.has(id)) v.publishedAt = '2026-01-01T00:00:00.000Z';
++  return v;
++};
++async function publishedLongAgo(workflowId: string) {
++  longAgo.add((await repos.workflows.get(workflowId))!.publishedVersionId!);
++}
++
++beforeAll(async () => {
++  await repos.users.create({ uid: 'boss', name: 'boss', email: 'boss@widebed.com', role: 'super_admin', department: null, status: 'active', createdAt: new Date().toISOString(), lastLoginAt: null });
++});
++
++describe('explainError (plain words)', () => {
++  it('recognises a signed-out Google account', () => {
++    const e = explainError('Email: Rent payment reminder: Connection “Gmail account” needs attention: Google access was revoked or expired — reconnect the account');
++    expect(e.kind).toBe('google_signed_out');
++    expect(e.title).toBe('The Google account is signed out');
++    expect(e.todo[0]!.fix).toBe('credentials');
++    expect(e.needsFixFirst).toBe(true);
++  });
++  it('counts steps with no connection in a setup error, and says nothing ran', () => {
++    const e = explainError('Workflow is invalid: Email: Check-in tomorrow: choose a connection (Credentials); Email: Welcome: choose a connection (Credentials); Email: Thank you: choose a connection (Credentials)');
++    expect(e.kind).toBe('setup_missing_connection');
++    expect(e.title).toBe('3 steps have no connection chosen');
++    expect(e.why).toMatch(/Nothing ran/);
++  });
++  it('knows limits, timeouts and paused servers are temporary', () => {
++    expect(explainError('Shortzy answers: The AI service is busy or the account has no credit left (429).').temporary).toBe(true);
++    expect(explainError('Execution timed out after 300000 ms').kind).toBe('too_slow');
++    expect(explainError('Stopped: the server running it was paused or restarted before it finished (it went over the time limit).').kind).toBe('server_paused');
++  });
++  it('keeps the original message when it does not recognise it', () => {
++    const e = explainError('Something odd: 0xBEEF');
++    expect(e.kind).toBe('other');
++    expect(e.why).toContain('0xBEEF');
++  });
++  it('does not mistake "original" for a website problem', () => {
++    expect(explainError('Could not parse the original value').kind).not.toBe('website_not_allowed');
++  });
++});
++
++describe('summarizeRun (one sentence per run)', () => {
++  const step = (nodeName: string, nodeType: string, itemCount: number, status: 'success' | 'failed' = 'success') => ({ nodeName, nodeType, status, itemCount });
++  it('counts emails and saved records', () => {
++    expect(summarizeRun({ status: 'success', errorSummary: null, steps: [step('t', 'trigger.schedule', 1), step('Rent', 'comm.gmailSend', 4), step('Welcome', 'comm.gmailSend', 7), step('Mark sent', 'data.firebaseUpdate', 11)] }))
++      .toBe('Sent 11 emails and saved or changed 11 records.');
++  });
++  it('says when nothing needed sending', () => {
++    expect(summarizeRun({ status: 'success', errorSummary: null, steps: [step('t', 'trigger.schedule', 1), step('Read', 'data.firebaseRead', 0)] })).toMatch(/^Finished\. Nothing needed sending/);
++  });
++  it('says where it stopped, why, and whether anything was already sent', () => {
++    const msg = 'Email: Rent: Connection “Gmail account” needs attention: Google access was revoked or expired — reconnect the account';
++    expect(summarizeRun({ status: 'failed', errorSummary: msg, failedStepName: 'Email: Rent', steps: [step('t', 'trigger.schedule', 1), step('Email: Rent', 'comm.gmailSend', 0, 'failed')] }))
++      .toBe('Stopped at “Email: Rent”: the Google account is signed out. Nothing was sent or changed.');
++    expect(summarizeRun({ status: 'failed', errorSummary: msg, failedStepName: 'Email: Rent', steps: [step('Welcome', 'comm.gmailSend', 2), step('Email: Rent', 'comm.gmailSend', 0, 'failed')] }))
++      .toMatch(/Before stopping it sent 2 emails\.$/);
++  });
++});
++
++describe('runs keep a plain-language summary', () => {
++  it('a finished run saves one sentence about what it did', async () => {
++    const def: WorkflowDefinition = { schemaVersion: 1, nodes: [n('m', 'trigger.manual'), n('e', 'data.editFields', { fields: [{ key: 'a', value: '1' }] })], connections: [{ id: 'c', source: 'm', sourceHandle: 'main', target: 'e', targetHandle: 'main' }] };
++    const id = (await request(app).post('/api/workflows').set(as).send({ name: 'Summary' })).body.workflowId;
++    await request(app).put(`/api/workflows/${id}/draft`).set(as).send({ definition: def });
++    const run = await request(app).post(`/api/workflows/${id}/run`).set(as).send({ mode: 'draft' });
++    expect(run.status).toBe(202);
++    let e: any;
++    for (let i = 0; i < 50; i++) {
++      e = (await request(app).get(`/api/executions/${run.body.executionId}`).set(as)).body;
++      if (e.status === 'success' || e.status === 'failed') break;
++      await new Promise((r) => setTimeout(r, 50));
++    }
++    expect(e.errorSummary).toBeNull();
++    expect(e.status).toBe('success');
++    expect(e.summary).toMatch(/^Finished\./);
++  });
++});
++
++describe('schedule timer heartbeat', () => {
++  it('is "never" until cron-job.org calls, "ok" after a call and "late" after 15 minutes', async () => {
++    expect((await timerStatus(ctx)).state).toBe('never');
++    expect((await request(app).get('/cron/run-schedules').query({ key: SECRET })).status).toBe(200);
++    const s = await timerStatus(ctx);
++    expect(s).toMatchObject({ kind: 'outside', state: 'ok' });
++    expect((await timerStatus(ctx, Date.parse(s.lastCheckAt!) + TIMER_LATE_AFTER_MS + 1000)).state).toBe('late');
++  });
++  it('a wrong key is not counted as a visit', async () => {
++    await recordCronVisit(ctx, { started: 0, errors: 0 }, Date.parse('2026-01-01T00:00:00Z'));
++    await request(app).get('/cron/run-schedules').query({ key: 'wrong' });
++    expect((await timerStatus(ctx)).state).toBe('late');
++  });
++});
++
++describe('missed scheduled runs', () => {
++  it('lists daily occurrences in Malaysia time', () => {
++    const cfg = scheduleTriggerSchema.parse(daily9);
++    const at = occurrencesBetween(cfg, Date.parse('2026-11-18T00:00:00Z'), Date.parse('2026-11-20T02:00:00Z'));
++    expect(at.map((x) => new Date(x).toISOString())).toEqual(['2026-11-20T01:00:00.000Z', '2026-11-19T01:00:00.000Z', '2026-11-18T01:00:00.000Z']);
++  });
++
++  it('finds a 9:00 AM run that never started, and forgets it once the run happens', async () => {
++    const id = await activeWorkflow('Tenant Reminder (test)', { schemaVersion: 1, nodes: [n('s', 'trigger.schedule', daily9)], connections: [] });
++    await publishedLongAgo(id);
++    const wf = (await repos.workflows.get(id))!;
++    // 20 Nov 2026, 10:00 AM Malaysia time: today's 9:00 AM and yesterday's are both missing.
++    const now = Date.parse('2026-11-20T02:00:00Z');
++    let missed = await findMissedRuns(ctx, [wf], now);
++    expect(missed).toHaveLength(1);
++    expect(missed[0]).toMatchObject({ workflowName: 'Tenant Reminder (test)', nodeId: 's', count: 2, scheduledFor: '2026-11-20T01:00:00.000Z' });
++
++    // The timer catches up with today's run: only yesterday's is still missing.
++    await runDueSchedules(ctx, { now, catchUpMs: 3 * 3_600_000, waitMs: 2000 });
++    missed = await findMissedRuns(ctx, [wf], now);
++    expect(missed[0]).toMatchObject({ count: 1, scheduledFor: '2026-11-19T01:00:00.000Z' });
++  });
++
++  it('a run started by hand after the missed time ("Run it now") clears the warning', async () => {
++    const id = await activeWorkflow('Weekly check (test)', { schemaVersion: 1, nodes: [n('s', 'trigger.schedule', daily9)], connections: [] });
++    await publishedLongAgo(id);
++    const wf = (await repos.workflows.get(id))!;
++    const r = await request(app).post(`/api/workflows/${id}/run`).set(as).send({ mode: 'published', triggerNodeId: 's' });
++    expect(r.status).toBe(202);
++    // "Now" is just after the manual run; every earlier occurrence is covered by it.
++    expect(await findMissedRuns(ctx, [wf], Date.now() + 30 * 60_000)).toEqual([]);
++  });
++});
++
++describe('GET /api/dashboard/attention', () => {
++  it('reports a signed-out Google connection and the live workflows that use it', async () => {
++    const cred = { credentialId: 'cred_gmail', name: 'Gmail account', provider: 'google_oauth', ownerId: 'boss', department: null, status: 'error', details: {}, encryptedSecretReference: 'x', lastTestedAt: null, lastTestResult: 'Google access was revoked or expired — reconnect the account', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' };
++    await repos.credentials.create(cred as any);
++    const def: WorkflowDefinition = { schemaVersion: 1, nodes: [n('m', 'trigger.manual'), n('g', 'comm.gmailSend', { to: 'a@b.com', subject: 's', body: 'b' }, { credentialId: 'cred_gmail' })], connections: [{ id: 'c', source: 'm', sourceHandle: 'main', target: 'g', targetHandle: 'main' }] };
++    await activeWorkflow('Guest emails', def);
++    const res = await request(app).get('/api/dashboard/attention').set(as);
++    expect(res.status).toBe(200);
++    const item = res.body.items.find((i: any) => i.title.includes('Gmail account'));
++    expect(item).toMatchObject({ severity: 'urgent', title: '“Gmail account” is signed out' });
++    expect(item.detail).toContain('Used by: Guest emails');
++    expect(res.body.connections[0].usedBy.map((w: any) => w.name)).toEqual(['Guest emails']);
++    expect(res.body.timer.kind).toBe('outside');
++    expect(Array.isArray(res.body.upcoming)).toBe(true);
++  });
++
++  it('the Schedules page gets the timer, missed runs and each schedule\'s last run', async () => {
++    const res = await request(app).get('/api/schedules').set(as);
++    expect(res.status).toBe(200);
++    expect(res.body.timer).toBeTruthy();
++    expect(Array.isArray(res.body.missed)).toBe(true);
++    expect(typeof res.body.lastRuns).toBe('object');
++  });
++});
++
++describe('Firebase Next Number (safe lead counter)', () => {
++  it('ten visitors at the same moment get ten different numbers', async () => {
++    const sa = JSON.stringify({ type: 'service_account', project_id: 'widebed-pms', client_email: 'x@widebed-pms.iam.gserviceaccount.com', private_key: '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n' });
++    const c = await request(app).post('/api/credentials/firebase').set(as).send({ name: 'PMS', serviceAccountJson: sa, allowedCollections: ['counters'] });
++    expect(c.status).toBe(201);
++    const access = await ctx.credentials.firestoreAccess(c.body.credentialId, null);
++    fake.docs.set('counters/offlineInquiries', { next: 42, label: 'kept' });
++    const got = await Promise.all(Array.from({ length: 10 }, () => access.nextNumber!('counters/offlineInquiries', 'next', 1)));
++    expect([...got].sort((a, b) => a - b)).toEqual([42, 43, 44, 45, 46, 47, 48, 49, 50, 51]);
++    expect(fake.docs.get('counters/offlineInquiries')).toEqual({ next: 52, label: 'kept' });
++    // A peek (safe test) does not use a number up.
++    expect(await access.nextNumber!('counters/offlineInquiries', 'next', 1, { peek: true })).toBe(52);
++    expect(fake.docs.get('counters/offlineInquiries')!.next).toBe(52);
++    // No counter yet: starts at the first number.
++    expect(await access.nextNumber!('counters/newOne', 'next', 1)).toBe(1);
++    expect(fake.docs.get('counters/newOne')).toEqual({ next: 2 });
++    // The collection allow-list still applies.
++    await expect(access.nextNumber!('other/x', 'next', 1)).rejects.toThrow(/not allowed/);
++  });
++});
++
++describe('schedules in plain words', () => {
++  it('reads simple cron patterns (e.g. from n8n imports) as sentences', async () => {
++    const { describeCron, describeSchedule } = await import('@widebed/shared');
++    expect(describeCron('0 9 * * *')).toBe('Every day at 9:00 AM');
++    expect(describeCron('30 14 * * 1,4')).toBe('Every Monday and Thursday at 2:30 PM');
++    expect(describeCron('0 10 25 * *')).toBe('On the 25th of every month at 10:00 AM');
++    expect(describeCron('*/5 * * * *')).toBeNull();
++    expect(describeSchedule({ mode: 'cron', cron: '*/5 * * * *' })).toBe('Cron “*/5 * * * *”');
++  });
++});
+diff --git a/apps/web/src/components/today/TodayPanel.vue b/apps/web/src/components/today/TodayPanel.vue
+new file mode 100644
+index 0000000..516aeb9
+--- /dev/null
++++ b/apps/web/src/components/today/TodayPanel.vue
+@@ -0,0 +1,142 @@
++<script setup lang="ts">
++/**
++ * "Today" on the home page: is everything fine, what needs someone, what ran and what's next.
++ * Written for staff with no technical background: sentences, not codes.
++ */
++import { computed } from 'vue';
++import { AlertTriangle, CalendarClock, CheckCircle2, CircleAlert, Clock } from '@lucide/vue';
++import type { AttentionReport, Execution } from '@widebed/shared';
++import { explainError } from '@widebed/shared';
++import { friendlyTime, minutesAgo } from '@/lib/when';
++
++const props = defineProps<{ report: AttentionReport | null; recent: Execution[]; health: { firestore: { ok: boolean } } | null }>();
++
++const urgent = computed(() => props.report?.items.filter((i) => i.severity === 'urgent').length ?? 0);
++const count = computed(() => props.report?.items.length ?? 0);
++
++const googleProblem = computed(() => props.report?.connections.some((c) => /google/i.test(c.kind)) ?? false);
++const otherProblem = computed(() => props.report?.connections.some((c) => !/google/i.test(c.kind)) ?? false);
++
++const checks = computed(() => {
++  const r = props.report;
++  if (!r) return [];
++  const timer = r.timer.kind === 'built-in'
++    ? { label: 'Schedule timer', value: 'Running on the server', tone: 'ok' }
++    : r.timer.state === 'ok'
++      ? { label: 'Schedule timer', value: `Checked ${minutesAgo(r.timer.lastCheckAt)}`, tone: 'ok' }
++      : r.timer.state === 'never'
++        ? { label: 'Schedule timer', value: 'Never checked in', tone: r.upcoming.length ? 'bad' : 'warn' }
++        : { label: 'Schedule timer', value: `Last check ${minutesAgo(r.timer.lastCheckAt)}`, tone: 'bad' };
++  return [
++    timer,
++    { label: 'Google (Gmail, Sheets)', value: googleProblem.value ? 'Signed out' : 'No problems found', tone: googleProblem.value ? 'bad' : 'ok' },
++    { label: 'Other connections', value: otherProblem.value ? 'Need attention' : 'No problems found', tone: otherProblem.value ? 'bad' : 'ok' },
++    { label: 'Database', value: props.health ? (props.health.firestore.ok ? 'Working' : 'Not reachable') : '…', tone: props.health && !props.health.firestore.ok ? 'bad' : 'ok' },
++  ];
++});
++
++/** Today's real runs (tests left out), newest first. */
++const ranToday = computed(() => {
++  const start = new Date();
++  start.setHours(0, 0, 0, 0);
++  return props.recent.filter((e) => !e.isTestRun && Date.parse(e.createdAt) >= start.getTime()).slice(0, 6);
++});
++
++function sentence(e: Execution) {
++  if (e.summary) return e.summary;
++  if (e.status === 'failed') return `Stopped: ${explainError(e.errorSummary).title.toLowerCase()}.`;
++  if (e.status === 'success') return 'Finished.';
++  return e.status === 'running' || e.status === 'queued' ? 'Running now…' : 'Cancelled.';
++}
++const pill: Record<string, [string, string]> = {
++  success: ['Done', 'bg-ok-soft text-ok'],
++  failed: ['Stopped', 'bg-bad-soft text-bad'],
++  cancelled: ['Cancelled', 'bg-surface-2 text-muted'],
++  running: ['Running', 'bg-info-soft text-info'],
++  queued: ['Waiting', 'bg-surface-2 text-muted'],
++  pending: ['Waiting', 'bg-surface-2 text-muted'],
++  waiting: ['Paused', 'bg-warn-soft text-warn'],
++};
++const time = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
++const tone: Record<string, string> = { ok: 'bg-ok', warn: 'bg-warn', bad: 'bg-bad' };
++</script>
++
++<template>
++  <section class="space-y-4 mb-6" aria-label="Today">
++    <!-- One sentence: all good, or how many things need someone -->
++    <div v-if="report" class="rounded-lg p-4 flex items-start gap-3" :class="count ? (urgent ? 'bg-bad-soft text-bad' : 'bg-warn-soft text-warn') : 'bg-ok-soft text-ok'">
++      <component :is="count ? AlertTriangle : CheckCircle2" class="size-5 shrink-0 mt-0.5" />
++      <div>
++        <div class="font-semibold text-[15px]">{{ count ? `${count} thing${count === 1 ? '' : 's'} need${count === 1 ? 's' : ''} your attention` : 'Everything is running normally' }}</div>
++        <div class="text-[13px] text-ink/80">{{ count ? 'They are listed below, most urgent first, with what to do.' : 'No signed-out connections, no missed schedules and no unsolved failures in the last 24 hours.' }}</div>
++      </div>
++    </div>
++    <div v-else class="card p-4 text-[13px] text-muted">Checking how things are…</div>
++
++    <!-- Health line -->
++    <div v-if="report" class="grid grid-cols-2 lg:grid-cols-4 gap-3">
++      <div v-for="c in checks" :key="c.label" class="card px-3 py-2.5 min-w-0">
++        <div class="text-[11px] text-subtle">{{ c.label }}</div>
++        <div class="flex items-center gap-2 text-[13px] font-medium mt-0.5"><span class="size-2 rounded-full shrink-0" :class="tone[c.tone]" /><span class="truncate">{{ c.value }}</span></div>
++      </div>
++    </div>
++
++    <!-- Needs attention -->
++    <div v-if="report && report.items.length" class="card">
++      <h2 class="section-title px-4 h-11 flex items-center border-b border-line">Needs your attention</h2>
++      <ul>
++        <li v-for="(it, i) in report.items" :key="i" class="flex items-start gap-3 px-4 py-3 border-b border-line last:border-0">
++          <span class="chip shrink-0 border-transparent" :class="it.severity === 'urgent' ? 'bg-bad-soft text-bad' : 'bg-warn-soft text-warn'">{{ it.severity === 'urgent' ? 'Urgent' : 'Check' }}</span>
++          <div class="min-w-0 flex-1">
++            <div class="text-[14px] font-medium">{{ it.title }}</div>
++            <p class="text-[13px] text-muted mt-0.5">{{ it.detail }}</p>
++            <div class="flex flex-wrap gap-2 mt-2">
++              <RouterLink v-for="(a, j) in it.actions" :key="a.to" :to="a.to" :class="j === 0 ? 'btn-primary' : 'btn-secondary'" class="h-8 text-[12px]">{{ a.label }}</RouterLink>
++            </div>
++          </div>
++        </li>
++      </ul>
++    </div>
++
++    <div v-if="report" class="grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-4">
++      <div class="card">
++        <div class="flex items-center justify-between px-4 h-11 border-b border-line">
++          <h2 class="section-title">What ran today</h2>
++          <RouterLink to="/executions" class="text-[12px] text-brand hover:underline">All runs</RouterLink>
++        </div>
++        <p v-if="!ranToday.length" class="px-4 py-4 text-[13px] text-muted">Nothing has run yet today.</p>
++        <ul v-else>
++          <li v-for="e in ranToday" :key="e.executionId">
++            <RouterLink :to="`/executions/${e.executionId}`" class="flex items-start gap-3 px-4 py-2.5 border-b border-line hover:bg-surface-2">
++              <span class="text-[12px] text-subtle tabular-nums w-16 shrink-0 pt-0.5">{{ time(e.createdAt) }}</span>
++              <div class="min-w-0 flex-1">
++                <div class="text-[13px] font-medium truncate">{{ e.workflowName }}</div>
++                <div class="text-[12px] text-muted line-clamp-2">{{ sentence(e) }}</div>
++              </div>
++              <span class="chip shrink-0 border-transparent" :class="(pill[e.status] ?? pill.cancelled)![1]">{{ (pill[e.status] ?? pill.cancelled)![0] }}</span>
++            </RouterLink>
++          </li>
++        </ul>
++      </div>
++      <div class="card">
++        <div class="flex items-center justify-between px-4 h-11 border-b border-line">
++          <h2 class="section-title">Coming up</h2>
++          <RouterLink to="/schedules" class="text-[12px] text-brand hover:underline">Schedules</RouterLink>
++        </div>
++        <p v-if="!report.upcoming.length" class="px-4 py-4 text-[13px] text-muted">No workflow is scheduled. Scheduled workflows appear here once they are published and switched on.</p>
++        <ul v-else>
++          <li v-for="u in report.upcoming" :key="u.workflowId + u.schedule" class="flex items-start gap-3 px-4 py-2.5 border-b border-line last:border-0">
++            <component :is="u.nextRunAt ? CalendarClock : Clock" class="size-4 text-subtle shrink-0 mt-0.5" />
++            <div class="min-w-0 flex-1">
++              <div class="text-[13px] font-medium truncate">{{ u.workflowName }}</div>
++              <div class="text-[12px] text-muted">{{ u.nextRunAt ? friendlyTime(u.nextRunAt) : 'No more runs planned' }} · {{ u.schedule }}</div>
++            </div>
++          </li>
++        </ul>
++        <p v-if="report.timer.kind === 'outside' && report.timer.state !== 'ok' && report.upcoming.length" class="px-4 py-2.5 text-[12px] text-bad flex gap-2 border-t border-line">
++          <CircleAlert class="size-4 shrink-0" />These only start if the schedule timer is checking in.
++        </p>
++      </div>
++    </div>
++  </section>
++</template>
+diff --git a/apps/web/src/layouts/AppLayout.vue b/apps/web/src/layouts/AppLayout.vue
+index 4e6ad1b..b121c98 100644
+--- a/apps/web/src/layouts/AppLayout.vue
++++ b/apps/web/src/layouts/AppLayout.vue
+@@ -45,7 +45,7 @@ const groups = computed<NavGroup[]>(() =>
+       label: 'Automation',
+       items: [
+         { to: '/workflows', label: 'Workflows', icon: Workflow },
+-        { to: '/executions', label: 'Executions', icon: Activity },
++        { to: '/executions', label: 'Run history', icon: Activity },
+         { to: '/schedules', label: 'Schedules', icon: CalendarClock },
+         { to: '/templates', label: 'Templates', icon: LayoutTemplate },
+       ],
+@@ -108,7 +108,7 @@ async function logout() {
+       <nav class="flex-1 overflow-y-auto p-2">
+         <div class="h-6 px-2.5 flex items-center text-[11px] text-subtle">Overview</div>
+         <RouterLink to="/" :class="itemClass('/')" @click="mobileOpen = false">
+-          <LayoutDashboard class="size-4 shrink-0" /><span class="flex-1 truncate">Dashboard</span>
++          <LayoutDashboard class="size-4 shrink-0" /><span class="flex-1 truncate">Home</span>
+         </RouterLink>
+         <div v-for="g in groups" :key="g.key" class="mt-4">
+           <div class="h-6 px-2.5 flex items-center text-[11px] text-subtle">{{ g.label }}</div>
+diff --git a/apps/web/src/lib/guides.ts b/apps/web/src/lib/guides.ts
+index 130b07f..ef08ffa 100644
+--- a/apps/web/src/lib/guides.ts
++++ b/apps/web/src/lib/guides.ts
+@@ -49,28 +49,32 @@ export type GuideKey =
+ 
+ export const GUIDES: Record<GuideKey, Guide> = {
+   overview: {
+-    title: 'Overview',
+-    summary: 'A quick health check of all your automations.',
++    title: 'Home',
++    summary: 'What needs you, what ran today and what is coming up.',
+     sections: [
+       {
+         title: 'What you see here',
+         steps: [
+-          'Runs per day: green bars worked, red striped parts failed. Point at a bar for the exact numbers, or press “Show numbers” for a table.',
+-          'Success rate: how many finished runs worked. 100% means nothing failed.',
+-          'Running jobs: workflows working right now, and how many are waiting in line.',
+-          'Recent activity: the latest runs. Click one to see every step.',
+-          'System health: shows whether the server and database are working.',
++          'The top line says “Everything is running normally”, or how many things need your attention.',
++          'The four boxes check the schedule timer, the Google account (Gmail, Sheets), other connections and the database.',
++          'Needs your attention: each problem in plain words, most urgent first, with a button that takes you to the fix.',
++          'What ran today: every real run today (tests are left out) and what it did, e.g. “Sent 11 emails”.',
++          'Coming up: the next scheduled runs.',
++          'Numbers: the totals and the runs-per-day chart, lower down the page.',
+         ],
+       },
+       {
+-        title: 'When something is red',
+-        text: 'A red “Failed” badge means a run stopped with an error.',
+-        steps: ['Click the run in Recent activity.', 'Open the red step to read the error.', 'Fix the workflow (or the connection), then press Retry.'],
++        title: 'When something needs attention',
++        steps: [
++          'Read the item and press its button (for example “Reconnect on Credentials”).',
++          'After fixing it, open the run and press “Run again from where it stopped”.',
++          'The item disappears by itself once the problem is gone (for example after the next successful run).',
++        ],
+         example: {
+           title: 'Example',
+-          lines: ['“Tenant Reminder” failed at “Send email”.', 'Error: “choose a connection”.', 'Fix: open the workflow → click the email node → pick the Gmail connection → Publish → Retry the run.'],
++          lines: ['“Gmail account” is signed out. Used by: Tenant Reminder.', 'Fix: Credentials → Reconnect the Google account.', 'Then open the stopped run and press “Run again from where it stopped”.'],
+         },
+-        tip: 'Don’t want to keep checking? A Super Admin can turn on failure alert emails in Settings.',
++        tip: '“The schedule timer has stopped checking in” means cron-job.org is not calling the system: scheduled workflows will not start until it does. Check the job at cron-job.org, or ask IT.',
+       },
+     ],
+   },
+@@ -279,20 +283,20 @@ export const GUIDES: Record<GuideKey, Guide> = {
+   },
+ 
+   executions: {
+-    title: 'Executions',
+-    summary: 'Every time a workflow runs, it is listed here with its result.',
++    title: 'Run history',
++    summary: 'Every time a workflow ran, with what it did in one sentence.',
+     sections: [
+       {
+         title: 'Read the list',
+         steps: [
+-          'Status: Success (worked), Failed (stopped with an error), Running, Waiting, Cancelled.',
+-          'Trigger: what started it — Manual, Schedule, Webhook or Event.',
+-          '“test” means it was a Test run of a draft.',
++          'Each row: when it ran, who or what started it, the workflow, and what it did (“Sent 11 emails”).',
++          'Done: it worked. Stopped, needs you: it stopped with a problem. Test passed / Test failed: a test from the editor.',
++          'Click a row to see why it stopped and what to do.',
+         ],
+       },
+       {
+         title: 'Find a run',
+-        steps: ['Use the filters for workflow, status and trigger.', 'Example: Workflow = “Tenant Reminder”, Status = Failed shows only the failures of that workflow.', 'Click a row to see every step.'],
++        steps: ['Use the buttons at the top: Needs attention, Today, Last 7 days, Tests only.', '“More filters” has workflow, result, started by and dates.', 'Example: Needs attention shows only real runs that stopped with a problem.'],
+       },
+       {
+         title: 'Search inside runs',
+@@ -308,22 +312,26 @@ export const GUIDES: Record<GuideKey, Guide> = {
+ 
+   executionDetail: {
+     title: 'Run details',
+-    summary: 'Shows exactly what happened in one run, step by step.',
++    summary: 'What happened in one run, why it stopped, and what to do.',
+     sections: [
+       {
+-        title: 'Check each step',
+-        steps: ['Click a step on the left to see what went in (Input) and what came out (Output).', 'A red step shows the error message in plain text.'],
++        title: 'Read it top to bottom',
++        steps: [
++          'What happened: one sentence, e.g. “Stopped at Email: Rent reminder: the Google account is signed out. Nothing was sent or changed.”',
++          'Why and What to do: the reason in plain words and the steps to fix it, with buttons.',
++          'Step by step: each step and what it did. Technical details: the data that went in and out (for IT).',
++        ],
+       },
+       {
+         title: 'Retry or cancel',
+         steps: [
+-          'Re-run from the failed step: the steps that finished keep their results and do not run again — no second email for them. Only the failed step and the ones after it run.',
+-          'Retry from the start: runs every step again with the same starting data.',
++          'Run again from where it stopped: the steps that finished keep their results and do not run again — no second email for them. Only the failed step and the ones after it run.',
++          'Run again from the start: runs every step again with the same starting data.',
+           'Cancel: stops a run that is still running or waiting.',
+         ],
+         example: {
+           title: 'Example',
+-          lines: ['Error: “Google connection expired”.', 'Fix: Credentials → reconnect the Google account.', 'Then come back here and press Retry.'],
++          lines: ['Why: “The Google account is signed out”.', 'Fix: Credentials → reconnect the Google account.', 'Then come back here and press “Run again from where it stopped”.'],
+         },
+         tip: 'The failed step itself runs again for all its items. If it sent some emails before it failed, those go out again — set its “If this step fails” to carry on so each item is handled on its own.',
+       },
+@@ -392,7 +400,7 @@ export const GUIDES: Record<GuideKey, Guide> = {
+ 
+   schedules: {
+     title: 'Schedules',
+-    summary: 'All workflows that run by themselves on a timetable, and when each runs next.',
++    summary: 'All workflows that run by themselves on a timetable: when each runs next, how the last run went, and whether the timer is working.',
+     sections: [
+       {
+         title: 'Add a schedule',
+@@ -407,6 +415,16 @@ export const GUIDES: Record<GuideKey, Guide> = {
+           ],
+         },
+       },
++      {
++        title: 'The schedule timer',
++        steps: [
++          'On the live system an outside timer (cron-job.org) calls every few minutes to start what is due.',
++          'Green “The schedule timer is working”: all good.',
++          'Red “stopped checking in”: nothing scheduled will start. Check the job at cron-job.org, or ask IT.',
++          'Red “Missed”: a run did not start at its time. Press “Run it now” to run it (the live version, exactly as the schedule would).',
++        ],
++        tip: 'The Tenant Reminder only sends what is due on the day it runs. If a day was missed, press “Run it now” the same day.',
++      },
+       {
+         title: 'Not in the list?',
+         steps: ['Is the workflow Published? Draft changes do not count until you publish.', 'Is it switched to Active?', 'A “Once” schedule shows “Finished” after it has run.'],
+diff --git a/apps/web/src/lib/run-words.ts b/apps/web/src/lib/run-words.ts
+new file mode 100644
+index 0000000..8697594
+--- /dev/null
++++ b/apps/web/src/lib/run-words.ts
+@@ -0,0 +1,38 @@
++import type { Execution } from '@widebed/shared';
++import { explainError } from '@widebed/shared';
++
++/** Plain words for a run's result, with the badge colours. */
++export function runResult(e: Pick<Execution, 'status' | 'isTestRun'>): { label: string; cls: string } {
++  switch (e.status) {
++    case 'success': return { label: e.isTestRun ? 'Test passed' : 'Done', cls: 'bg-ok-soft text-ok' };
++    case 'failed': return e.isTestRun ? { label: 'Test failed', cls: 'bg-warn-soft text-warn' } : { label: 'Stopped, needs you', cls: 'bg-bad-soft text-bad' };
++    case 'cancelled': return { label: 'Cancelled', cls: 'bg-surface-2 text-muted' };
++    case 'running': return { label: 'Running', cls: 'bg-info-soft text-info' };
++    case 'waiting': return { label: 'Paused (waiting)', cls: 'bg-warn-soft text-warn' };
++    default: return { label: 'Waiting to start', cls: 'bg-surface-2 text-muted' };
++  }
++}
++
++/** One sentence about the run. Older runs have no saved summary, so one is made from the error. */
++export function runSentence(e: Pick<Execution, 'status' | 'summary' | 'errorSummary'>): string {
++  if (e.summary) return e.summary;
++  if (e.status === 'failed') return `Stopped: ${explainError(e.errorSummary).title.toLowerCase()}.`;
++  if (e.status === 'success') return 'Finished.';
++  if (e.status === 'cancelled') return 'Cancelled.';
++  return 'Running now…';
++}
++
++/** Who or what started it. */
++export function startedBy(e: Pick<Execution, 'initiatedBy' | 'triggerType' | 'isTestRun'>, myUid: string | undefined): string {
++  if (e.initiatedBy && e.initiatedBy === myUid) return e.isTestRun ? 'You (test)' : 'You';
++  if (e.initiatedBy) return e.isTestRun ? 'A colleague (test)' : 'A colleague';
++  switch (e.triggerType) {
++    case 'schedule': return 'The schedule';
++    case 'webhook': return 'A website or app';
++    case 'http_event': return 'An event from another system';
++    case 'workflow': return 'Another workflow';
++    case 'workflow_error': return 'A failure alert workflow';
++    case 'retry': return 'Run again';
++    default: return 'Someone';
++  }
++}
+diff --git a/apps/web/src/lib/when.ts b/apps/web/src/lib/when.ts
+new file mode 100644
+index 0000000..7049a40
+--- /dev/null
++++ b/apps/web/src/lib/when.ts
+@@ -0,0 +1,33 @@
++/** Friendly times for staff: "Today 9:00 AM", "Tomorrow 9:00 AM", "Wed 3 Dec, 9:00 AM", "3 min ago". */
++
++const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
++
++export function friendlyTime(iso: string | null | undefined, now = new Date()): string {
++  if (!iso) return '—';
++  const d = new Date(iso);
++  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
++  const tomorrow = new Date(now.getTime() + 86_400_000);
++  const yesterday = new Date(now.getTime() - 86_400_000);
++  if (dayKey(d) === dayKey(now)) return `Today ${time}`;
++  if (dayKey(d) === dayKey(tomorrow)) return `Tomorrow ${time}`;
++  if (dayKey(d) === dayKey(yesterday)) return `Yesterday ${time}`;
++  const date = d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
++  return `${date}, ${time}`;
++}
++
++export function minutesAgo(iso: string | null | undefined, now = Date.now()): string {
++  if (!iso) return 'never';
++  const m = Math.max(0, Math.round((now - Date.parse(iso)) / 60_000));
++  if (m < 1) return 'just now';
++  if (m < 60) return `${m} min ago`;
++  const h = Math.floor(m / 60);
++  if (h < 48) return `${h} hour${h === 1 ? '' : 's'} ago`;
++  return `${Math.floor(h / 24)} days ago`;
++}
++
++/** For the middle of a sentence: "at 9:00 AM today", "at 9:00 AM yesterday", "on Wed 3 Dec, 9:00 AM". */
++export function friendlyTimeInSentence(iso: string | null | undefined, now = new Date()): string {
++  const t = friendlyTime(iso, now);
++  const m = /^(Today|Tomorrow|Yesterday) (.+)$/.exec(t);
++  return m ? `at ${m[2]} ${m[1]!.toLowerCase()}` : `on ${t}`;
++}
+diff --git a/apps/web/src/router.ts b/apps/web/src/router.ts
+index 4dbc6b5..cf45fa5 100644
+--- a/apps/web/src/router.ts
++++ b/apps/web/src/router.ts
+@@ -23,9 +23,9 @@ export const router = createRouter({
+       path: '/',
+       component: () => import('@/layouts/AppLayout.vue'),
+       children: [
+-        { path: '', component: () => import('@/views/OverviewView.vue'), meta: { title: 'Dashboard' } },
++        { path: '', component: () => import('@/views/OverviewView.vue'), meta: { title: 'Home' } },
+         { path: 'workflows', component: () => import('@/views/WorkflowsView.vue'), meta: { title: 'Workflows' } },
+-        { path: 'executions', component: () => import('@/views/ExecutionsView.vue'), meta: { title: 'Executions' } },
++        { path: 'executions', component: () => import('@/views/ExecutionsView.vue'), meta: { title: 'Run history' } },
+         { path: 'executions/:id', component: () => import('@/views/ExecutionDetailView.vue'), meta: { title: 'Execution' } },
+         { path: 'users', component: () => import('@/views/UsersView.vue'), meta: { title: 'Users & Permissions', permission: 'user.manage' } },
+         { path: 'integrations', component: () => import('@/views/IntegrationsView.vue'), meta: { title: 'Integrations' } },
+diff --git a/apps/web/src/views/ExecutionDetailView.vue b/apps/web/src/views/ExecutionDetailView.vue
+index a75dc22..b90659a 100644
+--- a/apps/web/src/views/ExecutionDetailView.vue
++++ b/apps/web/src/views/ExecutionDetailView.vue
+@@ -2,9 +2,11 @@
+ import PageHeader from '@/components/ui/PageHeader.vue';
+ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+ import { useRoute, useRouter } from 'vue-router';
+-import { ArrowLeft, Pencil, RotateCw, SkipForward, Square } from '@lucide/vue';
++import { ArrowLeft, KeyRound, Link2, Pencil, RotateCw, SkipForward, Square } from '@lucide/vue';
+ import type { Execution, ExecutionStep } from '@widebed/shared';
+-import { TERMINAL_STATUSES } from '@widebed/shared';
++import { TERMINAL_STATUSES, explainError } from '@widebed/shared';
++import { runResult, runSentence, startedBy } from '@/lib/run-words';
++import { friendlyTime } from '@/lib/when';
+ import { api, streamEvents } from '@/lib/api';
+ import { toast, toastError } from '@/lib/toast';
+ import { formatDate, formatDuration, triggerLabels } from '@/lib/format';
+@@ -21,12 +23,24 @@ const exec = ref<Execution | null>(null);
+ const steps = ref<ExecutionStep[]>([]);
+ const selected = ref<string | null>(null);
+ /** Step details (the default, with the JSON) or Preview (the run in plain words). */
+-const tab = ref<'details' | 'preview'>('details');
++const tab = ref<'details' | 'preview'>('preview');
+ function openStep(stepId: string) {
+   selected.value = stepId;
+   tab.value = 'details';
+ }
+ const error = ref<string | null>(null);
++
++/** "What happened / Why / What to do" for a run that did not finish. */
++const explained = computed(() => (exec.value && ['failed', 'cancelled'].includes(exec.value.status) ? explainError(exec.value.errorSummary) : null));
++const nothingSent = computed(() => /nothing was sent|nothing ran|before anything was sent/i.test(exec.value?.summary ?? '') || (exec.value?.status === 'failed' && !steps.value.some((s) => s.status === 'success' && /^(comm\.(gmailSend|telegram|ghlMessage)|data\.firebase(Create|Update|Delete))$/.test(s.nodeType))));
++async function copyLink() {
++  try {
++    await navigator.clipboard.writeText(window.location.href);
++    toast('Link copied. Paste it in your message to IT.', 'success');
++  } catch {
++    toast('Copy this page’s address from the browser bar.', 'info');
++  }
++}
+ let stop: (() => void) | null = null;
+ 
+ const current = computed(() => steps.value.find((s) => s.stepId === selected.value) ?? steps.value.find((s) => s.status === 'failed') ?? steps.value[0]);
+@@ -92,7 +106,7 @@ onMounted(load);
+ watch(() => route.params.id, () => {
+   stop?.();
+   selected.value = null;
+-  tab.value = 'details';
++  tab.value = 'preview';
+   exec.value = null;
+   steps.value = [];
+   load();
+@@ -102,7 +116,7 @@ onBeforeUnmount(() => stop?.());
+ 
+ <template>
+   <div class="p-4 sm:p-6 lg:p-8 max-w-[1280px] mx-auto">
+-    <button class="btn-ghost -ml-2 mb-3" @click="router.push('/executions')"><ArrowLeft class="size-4" />Executions</button>
++    <button class="btn-ghost -ml-2 mb-3" @click="router.push('/executions')"><ArrowLeft class="size-4" />Run history</button>
+     <p v-if="error" class="card p-4 text-bad text-[13px]">{{ error }}</p>
+ 
+     <template v-if="exec">
+@@ -110,18 +124,53 @@ onBeforeUnmount(() => stop?.());
+         <template #title>
+           <div class="flex items-center gap-2.5">
+             <h1 class="page-title">{{ exec.workflowName }}</h1>
+-            <StatusBadge :status="exec.status" size="md" />
++            <span class="chip border-transparent" :class="runResult(exec).cls">{{ runResult(exec).label }}</span>
+           </div>
+-          <p class="text-[12px] text-subtle font-mono mt-1">{{ exec.executionId }}</p>
++          <p class="text-[13px] text-muted mt-1">{{ friendlyTime(exec.startedAt ?? exec.createdAt) }} · started by {{ startedBy(exec, auth.profile?.uid).toLowerCase() }}<template v-if="exec.duration"> · took {{ formatDuration(exec.duration) }}</template></p>
+         </template>
+         <div class="flex flex-wrap gap-2">
+           <RouterLink :to="`/workflows/${exec.workflowId}/edit`" class="btn-secondary"><Pencil class="size-4" />Open workflow</RouterLink>
+           <button v-if="live" class="btn-secondary" @click="cancel"><Square class="size-4" />Cancel</button>
+-          <button v-if="['failed', 'cancelled'].includes(exec.status) && !exec.isTestRun && exec.resumable" class="btn-primary" title="Steps that finished are not repeated" @click="resume"><SkipForward class="size-4" />Re-run from the failed step</button>
+-          <button v-if="['failed', 'cancelled'].includes(exec.status) && !exec.isTestRun" :class="exec.resumable ? 'btn-secondary' : 'btn-primary'" title="Runs every step again, from the start" @click="retry"><RotateCw class="size-4" />Retry from the start</button>
++          <button v-if="['failed', 'cancelled'].includes(exec.status) && !exec.isTestRun && exec.resumable" class="btn-primary" title="Steps that finished are not repeated" @click="resume"><SkipForward class="size-4" />Run again from where it stopped</button>
++          <button v-if="['failed', 'cancelled'].includes(exec.status) && !exec.isTestRun" :class="exec.resumable ? 'btn-secondary' : 'btn-primary'" title="Runs every step again, from the start" @click="retry"><RotateCw class="size-4" />Run again from the start</button>
+         </div>
+       </PageHeader>
+ 
++      <!-- Plain words first: what happened, why, and what to do -->
++      <div class="card p-4 mb-4 space-y-3">
++        <div>
++          <h2 class="label">What happened</h2>
++          <p class="text-[14px]">{{ runSentence(exec) }}</p>
++          <p v-if="exec.safeTest" class="text-[12px] text-warn mt-1">This was a safe test: emails went only to {{ exec.safeTest.emailTo }}, and nothing was saved to the databases.</p>
++          <p v-else-if="exec.isTestRun" class="text-[12px] text-muted mt-1">This was a test run of the draft, started from the editor.</p>
++        </div>
++        <template v-if="explained">
++          <div>
++            <h2 class="label">Why</h2>
++            <p class="text-[14px]"><b>{{ explained.title }}.</b> {{ explained.why }}</p>
++          </div>
++          <div>
++            <h2 class="label">What to do</h2>
++            <ol class="list-decimal pl-5 space-y-1 text-[14px]">
++              <li v-for="(t, i) in explained.todo" :key="i">{{ t.text }}</li>
++            </ol>
++            <div class="flex flex-wrap gap-2 mt-3">
++              <RouterLink v-if="explained.todo.some((t) => t.fix === 'credentials')" to="/credentials" class="btn-secondary h-8 text-[12px]"><KeyRound class="size-4" />Open Credentials</RouterLink>
++              <RouterLink v-if="explained.todo.some((t) => t.fix === 'workflow') || exec.isTestRun" :to="`/workflows/${exec.workflowId}/edit`" class="btn-secondary h-8 text-[12px]"><Pencil class="size-4" />Open the workflow</RouterLink>
++              <button v-if="explained.todo.some((t) => t.fix === 'it') || explained.kind === 'other'" class="btn-secondary h-8 text-[12px]" @click="copyLink"><Link2 class="size-4" />Copy a link for IT</button>
++            </div>
++            <p v-if="!exec.isTestRun" class="text-[12px] text-muted mt-3">
++              <template v-if="exec.resumable">“Run again from where it stopped” does not repeat the steps that finished, so nobody gets a second email.</template>
++              <template v-else-if="nothingSent">Nothing was sent or saved in this run, so running it again is safe.</template>
++              <template v-else>Running again starts from the beginning. Check “Step by step” below first: anything already sent would be sent again.</template>
++              <template v-if="explained.needsFixFirst"> Fix the problem first, or it will stop again.</template>
++            </p>
++          </div>
++        </template>
++      </div>
++
++      <details class="mb-4 text-[12px] text-muted">
++        <summary class="cursor-pointer select-none">Run information for IT</summary>
+       <div class="card grid grid-cols-2 md:grid-cols-5 md:divide-x divide-line mb-4 [&>div]:border-line max-md:[&>div:nth-child(odd)]:border-r max-md:[&>div:nth-child(n+3)]:border-t">
+         <div class="p-3"><div class="label">Trigger</div><div class="text-[13px]">{{ triggerLabels[exec.triggerType] }}</div></div>
+         <div class="p-3"><div class="label">Version</div><div class="text-[13px]">{{ exec.isTestRun ? (exec.safeTest ? 'Draft (safe test)' : 'Draft (test run)') : `v${exec.workflowVersion}` }}</div>
+@@ -130,24 +179,26 @@ onBeforeUnmount(() => stop?.());
+         <div class="p-3"><div class="label">Duration</div><div class="text-[13px] tabular-nums">{{ formatDuration(exec.duration) }}</div></div>
+         <div class="p-3"><div class="label">Initiated by</div><div class="text-[13px] truncate">{{ exec.initiatedBy === auth.profile?.uid ? 'You' : exec.initiatedBy ?? (exec.triggerType === 'schedule' ? 'Schedule' : 'External (webhook)') }}</div></div>
+       </div>
+-      <div v-if="exec.errorSummary" class="rounded-md bg-bad-soft text-bad text-[13px] p-3 mb-4">{{ exec.errorSummary }}</div>
++      <p class="font-mono mt-2">Run ID: {{ exec.executionId }}</p>
++      <div v-if="exec.errorSummary" class="rounded-md bg-bad-soft text-bad text-[12px] p-3 mt-2">Original error message: {{ exec.errorSummary }}</div>
++      </details>
+       <div v-if="exec.retryOf" class="text-[12px] text-muted mb-4">
+         {{ exec.resumedFrom ? 'Started again from the failed step of' : 'Retry of' }} <RouterLink :to="`/executions/${exec.retryOf}`" class="text-brand underline">{{ exec.retryOf }}</RouterLink>
+         <template v-if="exec.resumedFrom"> — steps marked “earlier run” were not repeated.</template>
+       </div>
+ 
+       <div role="tablist" aria-label="How to show this run" class="flex gap-1 border-b border-line mb-4">
+-        <button role="tab" :aria-selected="tab === 'details'" class="h-11 px-3.5 -mb-px border-b-2 text-[13px]" :class="tab === 'details' ? 'border-ink font-semibold text-ink' : 'border-transparent text-muted hover:text-ink'" @click="tab = 'details'">Step details</button>
+         <button role="tab" :aria-selected="tab === 'preview'" class="h-11 px-3.5 -mb-px border-b-2 text-[13px] inline-flex items-center gap-2" :class="tab === 'preview' ? 'border-ink font-semibold text-ink' : 'border-transparent text-muted hover:text-ink'" @click="tab = 'preview'">
+-          Preview <span class="rounded-full bg-info-soft text-info px-2 py-0.5 text-[11px] font-medium">Easy view</span>
++          Step by step <span class="rounded-full bg-info-soft text-info px-2 py-0.5 text-[11px] font-medium">Easy view</span>
+         </button>
++        <button role="tab" :aria-selected="tab === 'details'" class="h-11 px-3.5 -mb-px border-b-2 text-[13px]" :class="tab === 'details' ? 'border-ink font-semibold text-ink' : 'border-transparent text-muted hover:text-ink'" @click="tab = 'details'">Technical details</button>
+       </div>
+ 
+       <ExecutionPreview v-if="tab === 'preview'" :exec="exec" :steps="steps" @open-step="openStep" />
+ 
+       <div v-else class="grid lg:grid-cols-[320px_minmax(0,1fr)] gap-4">
+         <div class="card self-start">
+-          <div class="px-4 h-11 flex items-center border-b border-line section-title">Nodes ({{ steps.length }})</div>
++          <div class="px-4 h-11 flex items-center border-b border-line section-title">Steps ({{ steps.length }})</div>
+           <ol>
+             <li
+               v-for="(s, i) in steps"
+@@ -164,7 +215,7 @@ onBeforeUnmount(() => stop?.());
+               <StatusBadge :status="s.status" />
+             </li>
+           </ol>
+-          <p v-if="!steps.length" class="p-4 text-[13px] text-muted">No node has run yet.</p>
++          <p v-if="!steps.length" class="p-4 text-[13px] text-muted">No step ran.</p>
+         </div>
+ 
+         <div v-if="current" class="card p-4 space-y-4 min-w-0">
+diff --git a/apps/web/src/views/ExecutionsView.vue b/apps/web/src/views/ExecutionsView.vue
+index bb9bf12..1fa38ea 100644
+--- a/apps/web/src/views/ExecutionsView.vue
++++ b/apps/web/src/views/ExecutionsView.vue
+@@ -1,16 +1,17 @@
+ <script setup lang="ts">
+ import Skeleton from '@/components/ui/Skeleton.vue';
+ import PageHeader from '@/components/ui/PageHeader.vue';
+-import { onMounted, ref, watch } from 'vue';
++import { computed, onMounted, ref, watch } from 'vue';
+ import { useRoute, useRouter } from 'vue-router';
+-import { Activity, RefreshCw, Search, X } from '@lucide/vue';
++import { Activity, RefreshCw, Search, SlidersHorizontal, X } from '@lucide/vue';
+ import type { Execution } from '@widebed/shared';
+ import { EXECUTION_STATUSES } from '@widebed/shared';
+ import { api } from '@/lib/api';
+ import { toastError } from '@/lib/toast';
+-import { formatDate, formatDuration, triggerLabels } from '@/lib/format';
++import { triggerLabels } from '@/lib/format';
+ import { useAuthStore } from '@/stores/auth';
+-import StatusBadge from '@/components/ui/StatusBadge.vue';
++import { runResult, runSentence, startedBy } from '@/lib/run-words';
++import { friendlyTime } from '@/lib/when';
+ import EmptyState from '@/components/ui/EmptyState.vue';
+ 
+ const route = useRoute();
+@@ -39,6 +40,31 @@ const f = ref({
+   to: '',
+ });
+ 
++/** Quick views staff use most; the detailed filters stay under "More filters". */
++type Quick = 'all' | 'attention' | 'today' | 'week' | 'tests';
++const quick = ref<Quick>(route.query.status === 'failed' ? 'attention' : 'all');
++const moreFilters = ref(false);
++const quickViews: { id: Quick; label: string }[] = [
++  { id: 'all', label: 'All runs' },
++  { id: 'attention', label: 'Needs attention' },
++  { id: 'today', label: 'Today' },
++  { id: 'week', label: 'Last 7 days' },
++  { id: 'tests', label: 'Tests only' },
++];
++function quickFilter(): Record<string, unknown> {
++  const midnight = new Date();
++  midnight.setHours(0, 0, 0, 0);
++  switch (quick.value) {
++    case 'attention': return { status: 'failed' };
++    case 'today': return { from: midnight.toISOString() };
++    case 'week': return { from: new Date(Date.now() - 7 * 86_400_000).toISOString() };
++    default: return {};
++  }
++}
++/** Needs attention leaves out tests (a failed test is part of building, not a problem); "Tests only" shows just them. */
++const shown = computed(() => (quick.value === 'attention' ? items.value.filter((e) => !e.isTestRun) : quick.value === 'tests' ? items.value.filter((e) => e.isTestRun) : items.value));
++watch(quick, () => load());
++
+ function query(extra: Record<string, unknown> = {}) {
+   return {
+     workflowId: f.value.workflowId,
+@@ -49,6 +75,7 @@ function query(extra: Record<string, unknown> = {}) {
+     to: f.value.to ? new Date(f.value.to + 'T23:59:59').toISOString() : undefined,
+     limit: 25,
+     search: search.value.trim() || undefined,
++    ...Object.fromEntries(Object.entries(quickFilter()).filter(([k]) => !(f.value as Record<string, string>)[k])),
+     ...extra,
+   };
+ }
+@@ -80,24 +107,36 @@ onMounted(async () => {
+ 
+ <template>
+   <div class="p-4 sm:p-6 lg:p-8 max-w-[1280px] mx-auto">
+-    <PageHeader title="Executions" subtitle="Every workflow run, newest first. Retained for a limited period.">
++    <PageHeader title="Run history" subtitle="Every time a workflow ran, newest first, with what it did. Kept for 30 days.">
+       <button class="btn-secondary" data-no-loading @click="load()"><RefreshCw class="size-4" :class="{ 'animate-spin': loading }" />Refresh</button>
+     </PageHeader>
+ 
++    <div class="flex flex-wrap items-center gap-2 mb-3" role="group" aria-label="Show">
++      <button
++        v-for="q in quickViews"
++        :key="q.id"
++        class="h-8 px-3 rounded-full border text-[13px]"
++        :class="quick === q.id ? 'bg-brand text-white border-brand' : 'bg-surface border-line text-ink hover:bg-surface-2'"
++        :aria-pressed="quick === q.id"
++        @click="quick = q.id"
++      >{{ q.label }}</button>
++      <button class="btn-ghost h-8 text-[13px] ml-auto" :aria-expanded="moreFilters" @click="moreFilters = !moreFilters"><SlidersHorizontal class="size-4" />More filters</button>
++    </div>
++
+     <label class="card px-3 h-12 mb-2 flex items-center gap-2 focus-within:ring-2 focus-within:ring-brand/40">
+       <Search class="size-4 text-subtle shrink-0" />
+       <span class="sr-only">Search inside runs</span>
+-      <input v-model="search" class="flex-1 min-w-0 bg-transparent outline-none text-[14px]" placeholder="Search inside runs: phone, email, booking or unit code, guest name…" />
++      <input v-model="search" class="flex-1 min-w-0 bg-transparent outline-none text-[14px]" placeholder="Search a guest name, phone, email, booking or unit code…" />
+       <button v-if="search" type="button" class="btn-ghost btn-icon size-8" aria-label="Clear search" @click="search = ''"><X class="size-4" /></button>
+     </label>
+     <p v-if="searched" class="text-[12px] text-muted mb-3 px-1">
+       {{ items.length }}{{ items.length === 100 ? '+' : '' }} run{{ items.length === 1 ? '' : 's' }} with “{{ searched }}” in their data (newest first). Whole values are matched: a full phone number, email or code.
+     </p>
+ 
+-    <div class="card p-3 mb-4 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2">
+-      <select v-model="f.workflowId" class="input"><option value="">All workflows</option><option v-for="w in workflows" :key="w.workflowId" :value="w.workflowId">{{ w.name }}</option></select>
+-      <select v-model="f.status" class="input"><option value="">All statuses</option><option v-for="s in EXECUTION_STATUSES" :key="s" :value="s">{{ s }}</option></select>
+-      <select v-model="f.triggerType" class="input"><option value="">All triggers</option><option v-for="(l, k) in triggerLabels" :key="k" :value="k">{{ l }}</option></select>
++    <div v-if="moreFilters" class="card p-3 mb-4 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2">
++      <select v-model="f.workflowId" class="input" aria-label="Workflow"><option value="">All workflows</option><option v-for="w in workflows" :key="w.workflowId" :value="w.workflowId">{{ w.name }}</option></select>
++      <select v-model="f.status" class="input" aria-label="Result"><option value="">Any result</option><option v-for="s in EXECUTION_STATUSES" :key="s" :value="s">{{ runResult({ status: s, isTestRun: false }).label }}</option></select>
++      <select v-model="f.triggerType" class="input" aria-label="Started by"><option value="">Started by anything</option><option v-for="(l, k) in triggerLabels" :key="k" :value="k">{{ l }}</option></select>
+       <input v-if="auth.can('execution.viewAll')" v-model.lazy="f.department" class="input" placeholder="Department" />
+       <input v-model="f.from" type="date" class="input" aria-label="From date" />
+       <input v-model="f.to" type="date" class="input" aria-label="To date" />
+@@ -105,47 +144,27 @@ onMounted(async () => {
+ 
+     <div class="card overflow-x-auto">
+       <Skeleton v-if="loading && !items.length" kind="table" :rows="8" />
+-      <EmptyState v-else-if="!loading && !items.length" :icon="Activity" title="No executions match" text="Try different filters, or run a workflow." />
+-      <ul v-else-if="items.length" class="md:hidden divide-y divide-line">
+-        <li v-for="(e, idx) in items" :key="'m-' + e.executionId" :style="{ '--i': idx }" class="animate-in">
+-          <RouterLink :to="`/executions/${e.executionId}`" class="flex items-start gap-3 px-3 py-3 active:bg-surface-2">
+-            <div class="min-w-0 flex-1">
+-              <div class="text-[14px] font-medium truncate">{{ e.workflowName }}</div>
+-              <div class="text-[12px] text-muted mt-0.5">{{ formatDate(e.startedAt ?? e.createdAt) }} · {{ triggerLabels[e.triggerType] }}<template v-if="e.duration"> · {{ formatDuration(e.duration) }}</template></div>
+-              <div v-if="e.errorSummary" class="text-[12px] text-bad mt-1 line-clamp-2">{{ e.errorSummary }}</div>
++      <EmptyState
++        v-else-if="!loading && !shown.length"
++        :icon="Activity"
++        :title="quick === 'attention' ? 'Nothing needs attention' : 'No runs match'"
++        :text="quick === 'attention' ? 'No real run has stopped with a problem in this period.' : 'Try another view or filter, or run a workflow.'"
++      />
++      <ul v-else-if="shown.length" class="divide-y divide-line">
++        <li v-for="(e, idx) in shown" :key="e.executionId" :style="{ '--i': idx }" class="animate-in">
++          <RouterLink :to="`/executions/${e.executionId}`" class="grid grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[150px_minmax(0,1fr)_auto] gap-x-4 gap-y-1 px-4 py-3 hover:bg-surface-2 transition-colors">
++            <div class="text-[12px] text-muted tabular-nums md:pt-0.5 order-2 md:order-none col-span-2 md:col-span-1">{{ friendlyTime(e.startedAt ?? e.createdAt) }} · {{ startedBy(e, auth.profile?.uid) }}</div>
++            <div class="min-w-0">
++              <div class="text-[14px] font-medium truncate">
++                {{ e.workflowName }}
++                <span v-if="e.workflowVersion && !e.isTestRun" class="text-[11px] text-subtle font-normal ml-1">version {{ e.workflowVersion }}</span>
++              </div>
++              <div class="text-[13px] mt-0.5 line-clamp-2" :class="e.status === 'failed' && !e.isTestRun ? 'text-bad' : 'text-muted'">{{ runSentence(e) }}</div>
+             </div>
+-            <StatusBadge :status="e.status" />
++            <span class="chip shrink-0 self-start border-transparent" :class="runResult(e).cls">{{ runResult(e).label }}</span>
+           </RouterLink>
+         </li>
+       </ul>
+-      <table v-if="items.length" class="hidden md:table w-full min-w-[820px]">
+-        <thead>
+-          <tr>
+-            <th class="table-head">Execution ID</th>
+-            <th class="table-head">Workflow</th>
+-            <th class="table-head">Trigger</th>
+-            <th class="table-head">Started</th>
+-            <th class="table-head">Duration</th>
+-            <th class="table-head">Status</th>
+-            <th class="table-head">Initiated by</th>
+-          </tr>
+-        </thead>
+-        <tbody>
+-          <tr v-for="(e, idx) in items" :key="e.executionId" :style="{ '--i': idx }" class="animate-in hover:bg-surface-2 transition-colors cursor-pointer" @click="router.push(`/executions/${e.executionId}`)">
+-            <td class="table-cell font-mono text-[12px] text-muted">{{ e.executionId }}</td>
+-            <td class="table-cell font-medium">
+-              {{ e.workflowName }}
+-              <span v-if="e.isTestRun" class="chip ml-1" :class="e.safeTest ? 'bg-warn-soft text-warn border-transparent' : ''">{{ e.safeTest ? 'safe test' : 'test' }}</span>
+-              <span v-else-if="e.workflowVersion" class="chip ml-1">v{{ e.workflowVersion }}</span>
+-            </td>
+-            <td class="table-cell text-muted">{{ triggerLabels[e.triggerType] }}</td>
+-            <td class="table-cell text-muted">{{ formatDate(e.startedAt ?? e.createdAt) }}</td>
+-            <td class="table-cell text-muted tabular-nums">{{ formatDuration(e.duration) }}</td>
+-            <td class="table-cell"><StatusBadge :status="e.status" /></td>
+-            <td class="table-cell text-muted text-[12px]">{{ e.initiatedBy === auth.profile?.uid ? 'You' : e.initiatedBy ?? (e.triggerType === 'schedule' ? 'Schedule' : 'External (webhook)') }}</td>
+-          </tr>
+-        </tbody>
+-      </table>
+       <div v-if="cursor" class="p-3 text-center border-t border-line">
+         <button class="btn-secondary" :disabled="loading" @click="load(true)">Load more</button>
+       </div>
+diff --git a/apps/web/src/views/OverviewView.vue b/apps/web/src/views/OverviewView.vue
+index 04197da..b837255 100644
+--- a/apps/web/src/views/OverviewView.vue
++++ b/apps/web/src/views/OverviewView.vue
+@@ -11,7 +11,8 @@ import { formatDuration, timeAgo, triggerLabels } from '@/lib/format';
+ import StatusBadge from '@/components/ui/StatusBadge.vue';
+ import EmptyState from '@/components/ui/EmptyState.vue';
+ import DailyRunsChart from '@/components/DailyRunsChart.vue';
+-import type { DailyRunStats } from '@widebed/shared';
++import type { AttentionReport, DailyRunStats } from '@widebed/shared';
++import TodayPanel from '@/components/today/TodayPanel.vue';
+ 
+ interface Stats {
+   workflows: { total: number; active: number; inactive: number } | null;
+@@ -33,6 +34,9 @@ const range = ref<'1' | '7' | '30' | '90'>('30');
+ const stats = ref<Stats | null>(null);
+ const health = ref<Health | null>(null);
+ const daily = ref<DailyRunStats[] | null>(null);
++const attention = ref<AttentionReport | null>(null);
++/** Today's runs for the "What ran today" list (independent of the range buttons). */
++const today = ref<Execution[]>([]);
+ const loading = ref(false);
+ const error = ref<string | null>(null);
+ 
+@@ -44,6 +48,11 @@ async function load(quiet = false) {
+     const [s, h] = await Promise.all([api<Stats>('/dashboard/stats', { query: { from }, quiet }), api<Health>('/system/health', { quiet })]);
+     stats.value = s;
+     health.value = h;
++    // "Today" is loaded on its own: if it fails, the numbers below still show.
++    api<AttentionReport>('/dashboard/attention', { quiet: true }).then((r) => (attention.value = r)).catch(() => undefined);
++    const midnight = new Date();
++    midnight.setHours(0, 0, 0, 0);
++    api<{ items: Execution[] }>('/executions', { query: { from: midnight.toISOString(), limit: 25 }, quiet: true }).then((r) => (today.value = r.items)).catch(() => undefined);
+     // The chart is a nice-to-have: if it fails, the rest of the page still shows.
+     api<{ days: DailyRunStats[] }>('/dashboard/daily', { query: { days: 14, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }, quiet: true })
+       .then((r) => (daily.value = r.days))
+@@ -83,7 +92,7 @@ const uptime = computed(() => {
+ 
+ <template>
+   <div class="p-6 lg:p-8 max-w-[1280px] mx-auto">
+-    <PageHeader :title="`Good to see you, ${auth.profile?.name?.split(' ')[0] ?? ''}`" subtitle="Here is how your automations are doing.">
++    <PageHeader :title="`Good to see you, ${auth.profile?.name?.split(' ')[0] ?? ''}`" subtitle="Here is what needs you, what ran today and what's coming up.">
+       <div class="flex items-center gap-2">
+         <div class="flex rounded-md border border-line-strong bg-surface p-0.5">
+           <button
+@@ -102,6 +111,9 @@ const uptime = computed(() => {
+ 
+     <p v-if="error" class="card p-4 text-bad text-[13px] mb-6">{{ error }}</p>
+ 
++    <TodayPanel :report="attention" :recent="today" :health="health" />
++
++    <h2 class="section-title mb-3 mt-2">Numbers</h2>
+     <Skeleton v-if="!stats && !error" kind="tiles" :rows="4" class="mb-4" />
+     <div v-else class="grid grid-cols-2 xl:grid-cols-4 gap-4 mb-4">
+       <div v-for="(t, idx) in tiles" :key="t.label" class="animate-in card p-4" :style="{ '--i': idx }">
+diff --git a/apps/web/src/views/SchedulesView.vue b/apps/web/src/views/SchedulesView.vue
+index 224da93..23d3d07 100644
+--- a/apps/web/src/views/SchedulesView.vue
++++ b/apps/web/src/views/SchedulesView.vue
+@@ -2,54 +2,112 @@
+ import Skeleton from '@/components/ui/Skeleton.vue';
+ import PageHeader from '@/components/ui/PageHeader.vue';
+ import { onMounted, ref } from 'vue';
+-import { CalendarClock } from '@lucide/vue';
++import { useRouter } from 'vue-router';
++import { AlertTriangle, CalendarClock, CheckCircle2, Play } from '@lucide/vue';
++import type { MissedRun, TimerStatus } from '@widebed/shared';
+ import { api } from '@/lib/api';
+-import { toastError } from '@/lib/toast';
+-import { formatDate } from '@/lib/format';
++import { toast, toastError } from '@/lib/toast';
++import { friendlyTime, friendlyTimeInSentence, minutesAgo } from '@/lib/when';
++import { runResult } from '@/lib/run-words';
+ import EmptyState from '@/components/ui/EmptyState.vue';
+ 
+ interface Row {
+   workflowId: string;
+   workflowName: string;
+   department: string | null;
++  nodeId: string;
+   nodeName: string;
+   description: string;
+   timezone: string;
+   nextRunAt: string | null;
+ }
++interface LastRun { executionId: string; status: 'success' | 'failed' | 'cancelled' | 'running' | 'queued' | 'pending' | 'waiting'; createdAt: string; summary: string | null }
+ const items = ref<Row[]>([]);
+ const mode = ref('');
++const timer = ref<TimerStatus | null>(null);
++const missed = ref<MissedRun[]>([]);
++const lastRuns = ref<Record<string, LastRun>>({});
+ const loading = ref(true);
++const starting = ref<string | null>(null);
++const router = useRouter();
+ 
+-onMounted(async () => {
++async function load() {
+   try {
+-    const res = await api<{ items: Row[]; mode: string }>('/schedules');
++    const res = await api<{ items: Row[]; mode: string; timer?: TimerStatus; missed?: MissedRun[]; lastRuns?: Record<string, LastRun> }>('/schedules');
+     items.value = res.items;
+     mode.value = res.mode;
++    timer.value = res.timer ?? null;
++    missed.value = res.missed ?? [];
++    lastRuns.value = res.lastRuns ?? {};
+   } catch (err) {
+     toastError(err);
+   } finally {
+     loading.value = false;
+   }
+-});
++}
++onMounted(load);
++
++/** Starts the published workflow now, from its Schedule Trigger (for a missed run). */
++async function runNow(m: MissedRun) {
++  if (!confirm(`Run “${m.workflowName}” now?\n\nIt runs the live (published) version, exactly as the schedule would have.`)) return;
++  starting.value = m.workflowId + m.nodeId;
++  try {
++    const r = await api<{ executionId: string }>(`/workflows/${m.workflowId}/run`, { method: 'POST', body: { mode: 'published', triggerNodeId: m.nodeId } });
++    toast('Started. Opening the run…', 'success');
++    router.push(`/executions/${r.executionId}`);
++  } catch (err) {
++    toastError(err);
++  } finally {
++    starting.value = null;
++  }
++}
+ </script>
+ 
+ <template>
+   <div class="p-6 lg:p-8 max-w-[1100px] mx-auto">
+-    <PageHeader title="Schedules" subtitle="Schedule Triggers of active, published workflows. To add one, put a Schedule Trigger in a workflow, publish it and switch it to Active." />
+-    <div v-if="mode === 'in-process'" class="rounded-md bg-warn-soft text-warn text-[12px] p-2.5 mb-4">
+-      Running without Redis: schedules work while this server runs, but use Redis in production so they survive restarts and run only once across servers.
++    <PageHeader title="Schedules" subtitle="Workflows that run by themselves at set times. To add one, put a Schedule Trigger in a workflow, publish it and switch it on." />
++
++    <!-- Is the timer working? -->
++    <template v-if="timer && items.length">
++      <div v-if="timer.kind === 'outside' && timer.state === 'ok'" class="rounded-lg bg-ok-soft text-ok p-3 mb-4 flex gap-3">
++        <CheckCircle2 class="size-5 shrink-0" />
++        <div><div class="font-semibold text-[14px]">The schedule timer is working</div><div class="text-[13px] text-ink/80">Last check {{ minutesAgo(timer.lastCheckAt) }}. The outside timer (cron-job.org) should check every few minutes.</div></div>
++      </div>
++      <div v-else-if="timer.kind === 'outside'" class="rounded-lg bg-bad-soft text-bad p-3 mb-4 flex gap-3">
++        <AlertTriangle class="size-5 shrink-0" />
++        <div>
++          <div class="font-semibold text-[14px]">{{ timer.state === 'never' ? 'The schedule timer has never checked in' : `The schedule timer stopped checking in (last check ${minutesAgo(timer.lastCheckAt)})` }}</div>
++          <div class="text-[13px] text-ink/80">Scheduled workflows only start when the outside timer service (cron-job.org) calls this system. Sign in to cron-job.org and check that the Widebed job is switched on and its last calls succeeded. If you are not sure, ask IT.</div>
++        </div>
++      </div>
++      <div v-else-if="mode === 'in-process'" class="rounded-lg bg-surface-2 text-muted text-[12px] p-3 mb-4">
++        The server keeps time itself. Schedules run while the server is running.
++      </div>
++    </template>
++
++    <!-- Runs that never started -->
++    <div v-for="m in missed" :key="m.workflowId + m.nodeId" class="rounded-lg bg-bad-soft text-bad p-3 mb-4 flex gap-3">
++      <AlertTriangle class="size-5 shrink-0" />
++      <div class="min-w-0">
++        <div class="font-semibold text-[14px]">Missed: {{ m.workflowName }} did not start {{ friendlyTimeInSentence(m.scheduledFor) }}</div>
++        <div class="text-[13px] text-ink/80">{{ m.count > 1 ? `${m.count} scheduled runs in the last 2 days did not start.` : 'The scheduled run did not start.' }} This usually means the schedule timer did not call in time.</div>
++        <div class="flex flex-wrap gap-2 mt-2">
++          <button class="btn-primary h-8 text-[12px]" :disabled="starting === m.workflowId + m.nodeId" @click="runNow(m)"><Play class="size-4" />Run it now</button>
++          <RouterLink :to="`/workflows/${m.workflowId}/edit`" class="btn-secondary h-8 text-[12px]">Open the workflow</RouterLink>
++        </div>
++      </div>
+     </div>
++
+     <div class="card overflow-x-auto">
+       <Skeleton v-if="loading" kind="table" :rows="4" />
+-      <EmptyState v-else-if="!items.length" :icon="CalendarClock" title="No active schedules" text="Add a Schedule Trigger to a workflow, publish it and activate it." />
+-      <table v-else class="w-full min-w-[720px]">
++      <EmptyState v-else-if="!items.length" :icon="CalendarClock" title="No active schedules" text="Add a Schedule Trigger to a workflow, publish it and switch it on." />
++      <table v-else class="w-full min-w-[760px]">
+         <thead>
+           <tr>
+             <th class="table-head">Workflow</th>
+-            <th class="table-head">Runs</th>
+-            <th class="table-head">Time zone</th>
++            <th class="table-head">When it runs</th>
+             <th class="table-head">Next run</th>
++            <th class="table-head">Last run</th>
+           </tr>
+         </thead>
+         <tbody>
+@@ -58,12 +116,19 @@ onMounted(async () => {
+               <RouterLink :to="`/workflows/${r.workflowId}/edit`" class="font-medium hover:text-brand">{{ r.workflowName }}</RouterLink>
+               <div class="text-[12px] text-subtle">{{ r.nodeName }}<template v-if="r.department"> · {{ r.department }}</template></div>
+             </td>
+-            <td class="table-cell text-muted">{{ r.description }}</td>
+-            <td class="table-cell text-muted">{{ r.timezone }}</td>
++            <td class="table-cell text-muted">{{ r.description }}<div class="text-[11px] text-subtle">{{ r.timezone === 'Asia/Kuala_Lumpur' ? 'Malaysia time' : r.timezone }}</div></td>
+             <td class="table-cell">
+-              <template v-if="r.nextRunAt">{{ formatDate(r.nextRunAt) }}</template>
++              <template v-if="r.nextRunAt">{{ friendlyTime(r.nextRunAt) }}</template>
+               <span v-else class="text-subtle">Finished (one-time schedule)</span>
+             </td>
++            <td class="table-cell">
++              <RouterLink v-if="lastRuns[r.workflowId]" :to="`/executions/${lastRuns[r.workflowId]!.executionId}`" class="block hover:underline">
++                <span class="chip border-transparent" :class="runResult({ status: lastRuns[r.workflowId]!.status, isTestRun: false }).cls">{{ runResult({ status: lastRuns[r.workflowId]!.status, isTestRun: false }).label }}</span>
++                <span class="text-[12px] text-muted ml-1">{{ friendlyTime(lastRuns[r.workflowId]!.createdAt) }}</span>
++                <div v-if="lastRuns[r.workflowId]!.summary" class="text-[12px] text-muted line-clamp-2 mt-0.5">{{ lastRuns[r.workflowId]!.summary }}</div>
++              </RouterLink>
++              <span v-else class="text-subtle text-[12px]">Not run by the schedule yet</span>
++            </td>
+           </tr>
+         </tbody>
+       </table>
+diff --git a/docs/workflows/KL_Short_Stay_Shortzy_chatbot.widebed.json b/docs/workflows/KL_Short_Stay_Shortzy_chatbot.widebed.json
+index 7bbb70b..13f00a0 100644
+--- a/docs/workflows/KL_Short_Stay_Shortzy_chatbot.widebed.json
++++ b/docs/workflows/KL_Short_Stay_Shortzy_chatbot.widebed.json
+@@ -178,20 +178,22 @@
+         },
+         {
+           "id": "s11",
+-          "type": "data.firebaseRead",
++          "type": "data.firebaseNextNumber",
+           "name": "Next lead number",
+           "position": {
+             "x": 1920,
+             "y": 0
+           },
+           "config": {
+-            "mode": "get",
+             "collection": "counters",
+             "docId": "offlineInquiries",
++            "field": "next",
++            "start": 1,
+             "saveAs": "counter"
+           },
+           "credentialId": "cred_uKdsMd7Pcx5u4A",
+-          "onError": "continue"
++          "onError": "continue",
++          "notes": "Takes the next lead number and moves the counter up in one safe step, so two visitors at once never get the same number."
+         },
+         {
+           "id": "s12",
+@@ -244,23 +246,6 @@
+           "credentialId": "cred_uKdsMd7Pcx5u4A",
+           "onError": "continue"
+         },
+-        {
+-          "id": "s14",
+-          "type": "data.firebaseUpdate",
+-          "name": "Count the lead",
+-          "position": {
+-            "x": 2880,
+-            "y": 0
+-          },
+-          "config": {
+-            "collection": "counters",
+-            "docId": "offlineInquiries",
+-            "mode": "merge",
+-            "data": "{{ ({ next: Number(String($('Save tenant lead').item.json.id).replace('LD-', '')) + 1 }) }}"
+-          },
+-          "credentialId": "cred_uKdsMd7Pcx5u4A",
+-          "onError": "continue"
+-        },
+         {
+           "id": "s5",
+           "type": "comm.respondWebhook",
+@@ -413,20 +398,6 @@
+           "target": "s5",
+           "targetHandle": "main"
+         },
+-        {
+-          "id": "c15",
+-          "source": "s13",
+-          "sourceHandle": "main",
+-          "target": "s14",
+-          "targetHandle": "main"
+-        },
+-        {
+-          "id": "c16",
+-          "source": "s14",
+-          "sourceHandle": "main",
+-          "target": "s5",
+-          "targetHandle": "main"
+-        },
+         {
+           "id": "c17",
+           "source": "g2",
+@@ -440,6 +411,13 @@
+           "sourceHandle": "main",
+           "target": "s7",
+           "targetHandle": "main"
++        },
++        {
++          "id": "c15",
++          "source": "s13",
++          "sourceHandle": "main",
++          "target": "s5",
++          "targetHandle": "main"
+         }
+       ],
+       "settings": {}
+@@ -462,4 +440,4 @@
+       "provider": "google_oauth"
+     }
+   ]
+-}
+\ No newline at end of file
++}
+diff --git a/packages/nodes/src/nodes/firebase.ts b/packages/nodes/src/nodes/firebase.ts
+index 5fe873e..c9132e9 100644
+--- a/packages/nodes/src/nodes/firebase.ts
++++ b/packages/nodes/src/nodes/firebase.ts
+@@ -335,3 +335,42 @@ export const firebaseDelete = defineNode({
+     return { outputs: { main: out } };
+   },
+ });
++
++/* ---------------------------------------------------------------- Next number (counter) */
++
++export const firebaseNextNumber = defineNode({
++  descriptor: base(
++    'data.firebaseNextNumber',
++    'Firebase Next Number',
++    'Get the next number from a counter (for example the next lead number LD-0042), safely.',
++    'database',
++    [
++      { ...collectionField, help: 'The collection that holds the counter, for example counters.' },
++      { ...docIdField(true), help: 'The counter document, for example offlineInquiries.' },
++      { key: 'field', label: 'Counter field', type: 'string', default: 'next', help: 'The field that holds the next number to hand out. Leave as “next” for the PMS lead counter.' },
++      { key: 'start', label: 'First number', type: 'number', default: 1, help: 'Used only when the counter does not exist yet.' },
++      { key: 'saveAs', label: 'Add to each item as', type: 'string', default: 'counter', help: 'The number is added as { next: 42 } under this name, e.g. {{ $json.counter.next }}.' },
++    ],
++    true,
++    'Each item with { <saveAs>: { next } } added: the number reserved for that item.',
++    '### Firebase Next Number\nHands out numbers one by one, like a ticket machine. The number is taken and the counter moves up in **one safe step** (a database transaction), so two visitors at the same moment never get the same number.\n\nIn a **safe test** the counter is only read, not moved up.',
++  ),
++  configSchema: z.object({
++    collection: pathSchema,
++    docId: z.string().min(1, 'Document ID is required'),
++    field: z.string().trim().min(1).max(100).regex(/^[A-Za-z0-9_]+$/, 'Use letters, digits and _ only').default('next'),
++    start: z.coerce.number().int().min(0).max(1_000_000_000).default(1),
++    saveAs: z.string().trim().min(1).max(100).default('counter'),
++  }),
++  async execute(ctx) {
++    const fs = await access(ctx);
++    if (!fs.nextNumber) throw new NodeError('This Firebase connection cannot hand out numbers here', { code: 'SERVICE_UNAVAILABLE' });
++    const out: Item[] = [];
++    for (let i = 0; i < ctx.items.length; i++) {
++      const c = ctx.resolve(ctx.config, ctx.items[i], i);
++      const n = await fs.nextNumber(join(c.collection, String(c.docId)), c.field, c.start, { peek: !!ctx.services.safeTest });
++      out.push({ json: { ...(ctx.items[i]?.json ?? {}), [c.saveAs]: { next: n } } });
++    }
++    return { outputs: { main: out } };
++  },
++});
+diff --git a/packages/nodes/src/registry.ts b/packages/nodes/src/registry.ts
+index 50a27e5..4a732e5 100644
+--- a/packages/nodes/src/registry.ts
++++ b/packages/nodes/src/registry.ts
+@@ -7,7 +7,7 @@ import { httpRequest, respondWebhook } from './nodes/http-request.js';
+ import { combineNode, filterNode, limitNode, loopNode, mergeNode, switchNode, waitNode } from './nodes/logic.js';
+ import { eventTrigger, scheduleTrigger } from './nodes/triggers.js';
+ import { codeNode } from './nodes/code.js';
+-import { firebaseCreate, firebaseDelete, firebaseRead, firebaseUpdate } from './nodes/firebase.js';
++import { firebaseCreate, firebaseDelete, firebaseNextNumber, firebaseRead, firebaseUpdate } from './nodes/firebase.js';
+ import { gmailRead, gmailSend } from './nodes/gmail.js';
+ import { sheetsCreateRow, sheetsRead, sheetsUpdateRow } from './nodes/sheets.js';
+ import { aiAgent, aiChat, aiClassify, aiExtract } from './nodes/ai.js';
+@@ -68,7 +68,7 @@ export class NodeRegistry {
+  * “If this step fails” set to carry on, the engine runs them one item at a time.
+  */
+ const ITEM_BY_ITEM = new Set([
+-  'comm.gmailSend', 'data.httpRequest', 'data.firebaseRead', 'data.firebaseCreate', 'data.firebaseUpdate', 'data.firebaseDelete',
++  'comm.gmailSend', 'data.httpRequest', 'data.firebaseRead', 'data.firebaseCreate', 'data.firebaseUpdate', 'data.firebaseDelete', 'data.firebaseNextNumber',
+   'comm.sheetsCreateRow', 'comm.ghlMessage', 'comm.telegram', 'ai.chat', 'ai.classify', 'ai.extract', 'ai.chatbot', 'ai.image',
+ ]);
+ 
+@@ -79,7 +79,7 @@ export function createDefaultRegistry(): NodeRegistry {
+     // logic
+     ifCondition, switchNode, filterNode, mergeNode, loopNode, waitNode, combineNode, limitNode, sortNode, removeDuplicatesNode, groupSumNode, splitOutNode, runWorkflowNode,
+     // data
+-    editFieldsNode, dateTimeNode, readFileNode, httpRequest, respondWebhook, codeNode, firebaseRead, firebaseCreate, firebaseUpdate, firebaseDelete,
++    editFieldsNode, dateTimeNode, readFileNode, httpRequest, respondWebhook, codeNode, firebaseRead, firebaseCreate, firebaseUpdate, firebaseDelete, firebaseNextNumber,
+     // communication
+     gmailSend, gmailRead, ghlMessage, telegramSend,
+     sheetsRead, sheetsCreateRow, sheetsUpdateRow,
+diff --git a/packages/nodes/src/types.ts b/packages/nodes/src/types.ts
+index f50cff5..e1c27fc 100644
+--- a/packages/nodes/src/types.ts
++++ b/packages/nodes/src/types.ts
+@@ -194,6 +194,13 @@ export interface FirestoreAccess {
+   create(collectionPath: string, data: Record<string, unknown>, docId?: string): Promise<{ id: string; path: string }>;
+   update(docPath: string, data: Record<string, unknown>, merge: boolean): Promise<void>;
+   delete(docPath: string): Promise<void>;
++  /**
++   * Reserves the next number of a counter in one database transaction: reads `field` of the
++   * document (or `start` when there is none), saves that number + 1 and returns the reserved
++   * number. Two runs at the same moment always get different numbers.
++   * `peek` only reads (safe test mode): nothing is saved.
++   */
++  nextNumber?(docPath: string, field: string, start: number, opts?: { peek?: boolean }): Promise<number>;
+ }
+ 
+ /** Helper for nodes that need a service: fails clearly if the platform did not provide it. */
+diff --git a/packages/shared/src/attention.ts b/packages/shared/src/attention.ts
+new file mode 100644
+index 0000000..e62bd6a
+--- /dev/null
++++ b/packages/shared/src/attention.ts
+@@ -0,0 +1,70 @@
++/** What the home page and Schedules page show under "Needs your attention" (built by the API, see attention.ts). */
++
++export interface CronHeartbeat {
++  lastCheckAt: string;
++  /** Runs started by that visit. */
++  started: number;
++  errors: number;
++}
++
++export interface TimerStatus {
++  /** outside = an outside service (cron-job.org) must call the timer link; built-in = the server keeps time itself. */
++  kind: 'outside' | 'built-in';
++  state: 'ok' | 'late' | 'never';
++  lastCheckAt: string | null;
++}
++
++export interface ConnectionProblem {
++  credentialId: string;
++  name: string;
++  kind: string;
++  problem: string;
++  usedBy: { workflowId: string; name: string }[];
++}
++
++export interface MissedRun {
++  workflowId: string;
++  /** The Schedule Trigger step. */
++  nodeId: string;
++  workflowName: string;
++  nodeName: string;
++  schedule: string;
++  /** The latest occurrence that did not run. */
++  scheduledFor: string;
++  /** How many occurrences in the lookback window did not run. */
++  count: number;
++}
++
++export interface FailureGroup {
++  workflowId: string;
++  workflowName: string;
++  count: number;
++  lastExecutionId: string;
++  lastAt: string;
++  title: string;
++}
++
++export interface UpcomingRun {
++  workflowId: string;
++  workflowName: string;
++  schedule: string;
++  nextRunAt: string | null;
++}
++
++export interface AttentionItem {
++  severity: 'urgent' | 'check';
++  title: string;
++  detail: string;
++  actions: { label: string; to: string }[];
++}
++
++export interface AttentionReport {
++  generatedAt: string;
++  timer: TimerStatus;
++  connections: ConnectionProblem[];
++  missed: MissedRun[];
++  failures: FailureGroup[];
++  upcoming: UpcomingRun[];
++  items: AttentionItem[];
++}
++
+diff --git a/packages/shared/src/execution-preview.ts b/packages/shared/src/execution-preview.ts
+index 9e7f1a3..c34e4cf 100644
+--- a/packages/shared/src/execution-preview.ts
++++ b/packages/shared/src/execution-preview.ts
+@@ -196,6 +196,10 @@ function describe(s: ExecutionStep): string {
+       return p.isPrivate ? `Saved the private contact details (${p.where})` : `Saved to ${p.where}`;
+     }
+     case 'data.firebaseDelete': return `Deleted ${plural(n, 'record')}`;
++    case 'data.firebaseNextNumber': {
++      const nums = (outs?.main ?? []).map((i) => Object.values(i.json ?? {}).find((v) => v && typeof v === 'object' && 'next' in (v as object)) as { next?: unknown } | undefined).map((v) => v?.next).filter((v) => v !== undefined);
++      return nums.length === 1 ? `Took number ${String(nums[0])} from the counter` : `Took ${plural(nums.length || n, 'number')} from the counter`;
++    }
+     case 'data.editFields': {
+       const f = first ? Object.entries(first).filter(([, v]) => typeof v === 'string' && v).slice(-1)[0] : undefined;
+       return f ? `Set ${label(f[0])}: ${cut(str(f[1]), 90)}` : 'Set the fields';
+diff --git a/packages/shared/src/execution.ts b/packages/shared/src/execution.ts
+index 45f5436..62232b0 100644
+--- a/packages/shared/src/execution.ts
++++ b/packages/shared/src/execution.ts
+@@ -42,6 +42,8 @@ export interface Execution {
+   completedAt: string | null;
+   duration: number | null;
+   errorSummary: string | null;
++  /** One plain-language sentence about what the run did (saved when it ends; older runs have none). */
++  summary?: string | null;
+   /** Counts kept on the parent so list pages need no subcollection reads. */
+   stepCount: number;
+   /** A failed run that can start again from its failed step (the earlier steps' results were kept). */
+diff --git a/packages/shared/src/explain.ts b/packages/shared/src/explain.ts
+new file mode 100644
+index 0000000..3e7897d
+--- /dev/null
++++ b/packages/shared/src/explain.ts
+@@ -0,0 +1,366 @@
++/**
++ * Plain-language explanations for staff with no technical background.
++ *
++ * Used by the run history ("What happened / Why / What to do"), the home page and the
++ * failure alerts. Each rule recognises one family of error messages produced by the
++ * platform or by the services it calls. Anything not recognised falls back to the
++ * original message, so no information is ever hidden.
++ */
++
++export type FixKind = 'credentials' | 'workflow' | 'retry' | 'settings' | 'it';
++
++export interface ExplainedError {
++  /** Short headline, e.g. "Gmail is signed out". */
++  title: string;
++  /** One or two sentences: why it happened, in plain words. */
++  why: string;
++  /** Steps the person can take, in order. */
++  todo: { text: string; fix?: FixKind }[];
++  /** True when running again is unlikely to help until something is fixed first. */
++  needsFixFirst: boolean;
++  /** True when the same error is usually temporary (trying again later often works). */
++  temporary: boolean;
++  /** Which rule matched ("other" = not recognised). */
++  kind: string;
++}
++
++interface Rule {
++  kind: string;
++  test: RegExp;
++  build: (m: string) => Omit<ExplainedError, 'kind'>;
++}
++
++const RULES: Rule[] = [
++  {
++    kind: 'google_signed_out',
++    test: /google access was revoked|token refresh failed|invalid_grant|reconnect the account|connection secret is missing/i,
++    build: () => ({
++      title: 'The Google account is signed out',
++      why: 'Google ended the sign-in for the connected account, so the system could not send email or read sheets. While the Google sign-in app is in "Testing" mode, Google does this every 7 days.',
++      todo: [
++        { text: 'Reconnect the Google account on the Credentials page.', fix: 'credentials' },
++        { text: 'Then run it again.', fix: 'retry' },
++      ],
++      needsFixFirst: true,
++      temporary: false,
++    }),
++  },
++  {
++    kind: 'connection_needs_attention',
++    test: /needs attention:|no longer exists|wrong type for this node|belongs to another department/i,
++    build: () => ({
++      title: 'A connection needs attention',
++      why: 'One of the saved logins this workflow uses has a problem, was removed, or belongs to another department.',
++      todo: [
++        { text: 'Open Credentials and check the connection marked in red.', fix: 'credentials' },
++        { text: 'If it was removed, open the workflow and choose another connection.', fix: 'workflow' },
++      ],
++      needsFixFirst: true,
++      temporary: false,
++    }),
++  },
++  {
++    kind: 'setup_missing_connection',
++    test: /choose a connection|choose a google account|choose an ai connection|choose a firebase connection|no_credential|googleConnection/i,
++    build: (m) => {
++      const n = countSteps(m);
++      return {
++        title: n > 1 ? `${n} steps have no connection chosen` : 'A step has no connection chosen',
++        why: 'Steps that talk to Gmail, Google Sheets, the PMS or an AI service need to know which saved login to use. Nothing ran, so nothing was sent or changed.',
++        todo: [
++          { text: 'Open the workflow and choose a connection in each step marked in red.', fix: 'workflow' },
++          { text: 'If the connection does not exist yet, add it on the Credentials page first.', fix: 'credentials' },
++        ],
++        needsFixFirst: true,
++        temporary: false,
++      };
++    },
++  },
++  {
++    kind: 'setup_invalid',
++    test: /^workflow is invalid/i,
++    build: (m) => ({
++      title: 'The workflow has setup problems',
++      why: `It did not start because ${countSteps(m) > 1 ? 'some steps are' : 'a step is'} not filled in correctly. Nothing ran, so nothing was sent or changed.`,
++      todo: [{ text: 'Open the workflow, fix the steps marked in red, then publish again.', fix: 'workflow' }],
++      needsFixFirst: true,
++      temporary: false,
++    }),
++  },
++  {
++    kind: 'pms_collection_not_allowed',
++    test: /is not allowed by connection|collection_forbidden|belongs to the automation platform/i,
++    build: () => ({
++      title: 'The PMS connection does not allow this',
++      why: 'For safety, each PMS connection lists exactly which parts of the PMS it may use. This step tried to use a part that is not on the list.',
++      todo: [{ text: 'An admin can add that part (collection) to the connection on the Credentials page.', fix: 'credentials' }],
++      needsFixFirst: true,
++      temporary: false,
++    }),
++  },
++  {
++    kind: 'read_only',
++    test: /is read-only|read_only/i,
++    build: () => ({
++      title: 'The connection is read-only',
++      why: 'This step tried to save or change data, but the connection it uses may only read.',
++      todo: [{ text: 'Choose a connection that may write, or ask an admin to change it on the Credentials page.', fix: 'credentials' }],
++      needsFixFirst: true,
++      temporary: false,
++    }),
++  },
++  {
++    kind: 'permission_denied',
++    test: /permission_denied|not allowed to do this in that project|iam role|firestore_7\b/i,
++    build: () => ({
++      title: 'Permission was refused',
++      why: 'The other system refused the request. The saved login is not allowed to do this there.',
++      todo: [{ text: 'Ask IT to check the permissions of that connection.', fix: 'it' }],
++      needsFixFirst: true,
++      temporary: false,
++    }),
++  },
++  {
++    kind: 'ai_key',
++    test: /refused the api key|api key not valid|invalid api key|incorrect api key|unauthorized|\b401\b/i,
++    build: () => ({
++      title: 'The service refused the key',
++      why: 'The key saved for this service was not accepted. It may have been deleted or replaced.',
++      todo: [
++        { text: 'Create a new key with the service and update the connection on the Credentials page.', fix: 'credentials' },
++        { text: 'Then run it again.', fix: 'retry' },
++      ],
++      needsFixFirst: true,
++      temporary: false,
++    }),
++  },
++  {
++    kind: 'limit_reached',
++    test: /no credit|quota|resource_exhausted|rate limit|too many requests|\b429\b|billing|busy/i,
++    build: () => ({
++      title: 'A usage limit was reached',
++      why: 'The outside service (for example the AI service or Google) is busy, or the account reached its spending or usage limit.',
++      todo: [
++        { text: 'Wait a few minutes and run it again.', fix: 'retry' },
++        { text: 'If it keeps happening, check the account’s credit or limit with the service.' },
++      ],
++      needsFixFirst: false,
++      temporary: true,
++    }),
++  },
++  {
++    kind: 'model_unavailable',
++    test: /is not available for this key|can.t look at pictures/i,
++    build: () => ({
++      title: 'The chosen AI model is not available',
++      why: 'The AI model picked for this step does not work with this key, or cannot do what the step asks.',
++      todo: [{ text: 'Pick another AI model on the AI connection (Credentials page).', fix: 'credentials' }],
++      needsFixFirst: true,
++      temporary: false,
++    }),
++  },
++  {
++    kind: 'server_paused',
++    test: /server running it was paused|paused or restarted|engine error/i,
++    build: () => ({
++      title: 'The server stopped before the run finished',
++      why: 'The server hosting the system paused or restarted in the middle of this run. This can happen when a run takes longer than the hosting time limit.',
++      todo: [
++        { text: 'Run it again from where it stopped (steps that finished are not repeated).', fix: 'retry' },
++        { text: 'If it happens often, ask IT to look at long-running steps.', fix: 'it' },
++      ],
++      needsFixFirst: false,
++      temporary: true,
++    }),
++  },
++  {
++    kind: 'too_slow',
++    test: /timed out|took too long|timeout|etimedout/i,
++    build: () => ({
++      title: 'It took too long',
++      why: 'A step waited longer than its time limit for an answer, usually from an outside service.',
++      todo: [{ text: 'Run it again. Slow answers are usually temporary.', fix: 'retry' }],
++      needsFixFirst: false,
++      temporary: true,
++    }),
++  },
++  {
++    kind: 'unreachable',
++    test: /could not reach|enotfound|econnrefused|econnreset|fetch failed|network|unavailable|firestore_14\b|socket hang up/i,
++    build: () => ({
++      title: 'An outside service could not be reached',
++      why: 'The internet connection to another service failed for a moment, or that service was down.',
++      todo: [{ text: 'Wait a few minutes and run it again.', fix: 'retry' }],
++      needsFixFirst: false,
++      temporary: true,
++    }),
++  },
++  {
++    kind: 'already_exists',
++    test: /already exists|already_exists|firestore_6\b/i,
++    build: () => ({
++      title: 'That record already exists',
++      why: 'The step tried to create a record with a number or ID that is already used, so nothing was overwritten.',
++      todo: [{ text: 'Usually nothing needs doing. If records are missing, tell IT which run this was.', fix: 'it' }],
++      needsFixFirst: false,
++      temporary: false,
++    }),
++  },
++  {
++    kind: 'not_found',
++    test: /does not exist|not_found|firestore_5\b|\b404\b/i,
++    build: () => ({
++      title: 'A record could not be found',
++      why: 'The step looked for a record (for example a booking or a row) that is not there. It may have been deleted or its ID changed.',
++      todo: [{ text: 'Check the record in the PMS or sheet. If it is correct, ask IT to check the step.', fix: 'it' }],
++      needsFixFirst: false,
++      temporary: false,
++    }),
++  },
++  {
++    kind: 'website_not_allowed',
++    test: /\borigin\b|not an allowed website|websites that may call/i,
++    build: () => ({
++      title: 'The request came from a website that is not allowed',
++      why: 'The chat or form was used from a web address that is not on this workflow’s list of allowed websites.',
++      todo: [{ text: 'If that website is yours, add it to "Websites that may call it" in the workflow’s first step.', fix: 'workflow' }],
++      needsFixFirst: true,
++      temporary: false,
++    }),
++  },
++  {
++    kind: 'too_much_data',
++    test: /produced \d+ items|limit 5\s?000|too large|payload too large|\b413\b/i,
++    build: () => ({
++      title: 'Too much data at once',
++      why: 'A step produced more data than the system handles in one go.',
++      todo: [{ text: 'Ask IT to add a filter or limit before that step.', fix: 'it' }],
++      needsFixFirst: true,
++      temporary: false,
++    }),
++  },
++  {
++    kind: 'email_empty',
++    test: /“?to”? is empty|no valid email|invalid email/i,
++    build: () => ({
++      title: 'An email address was missing',
++      why: 'The email step had nobody to send to for at least one item, for example a guest with no email in the PMS.',
++      todo: [{ text: 'Add the missing email address in the PMS. The next run will pick it up.' }],
++      needsFixFirst: false,
++      temporary: false,
++    }),
++  },
++  {
++    kind: 'cancelled',
++    test: /^cancelled/i,
++    build: () => ({
++      title: 'Someone cancelled the run',
++      why: 'A person pressed Cancel while it was running.',
++      todo: [{ text: 'Run it again if it should finish.', fix: 'retry' }],
++      needsFixFirst: false,
++      temporary: false,
++    }),
++  },
++  {
++    kind: 'code',
++    test: /syntaxerror|referenceerror|typeerror|is not defined|is not a function|cannot read propert/i,
++    build: () => ({
++      title: 'A custom code step failed',
++      why: 'A step that runs custom code hit an error. This usually means the data looked different from what the code expected.',
++      todo: [{ text: 'Ask IT to look at the code step named here.', fix: 'it' }],
++      needsFixFirst: true,
++      temporary: false,
++    }),
++  },
++];
++
++function countSteps(message: string): number {
++  // Validation messages are "Step A: …; Step B: …".
++  return Math.max(1, message.replace(/^workflow is invalid:\s*/i, '').split(';').filter((s) => s.trim()).length);
++}
++
++/** Turns an error message into plain words. Never throws. */
++export function explainError(message: string | null | undefined): ExplainedError {
++  const m = String(message ?? '').trim();
++  for (const r of RULES) {
++    if (r.test.test(m)) return { kind: r.kind, ...r.build(m) };
++  }
++  return {
++    kind: 'other',
++    title: 'Something went wrong',
++    why: m ? `The system reported: “${m.length > 300 ? `${m.slice(0, 300)}…` : m}”` : 'No reason was recorded.',
++    todo: [
++      { text: 'Run it again. If it fails the same way, ask IT and share the link to this run.', fix: 'retry' },
++    ],
++    needsFixFirst: false,
++    temporary: false,
++  };
++}
++
++/* ------------------------------------------------------------------ run summary */
++
++export interface RunSummaryStep {
++  nodeName: string;
++  nodeType: string;
++  status: 'running' | 'success' | 'failed' | 'skipped' | 'cancelled';
++  /** Items the step passed on (its main output). */
++  itemCount: number;
++}
++
++const SENDS: Record<string, [string, string]> = {
++  'comm.gmailSend': ['email', 'emails'],
++  'comm.telegram': ['Telegram message', 'Telegram messages'],
++  'comm.ghlMessage': ['WhatsApp/SMS message', 'WhatsApp/SMS messages'],
++};
++const SAVES = new Set(['data.firebaseCreate', 'data.firebaseUpdate', 'data.firebaseDelete', 'comm.sheetsCreateRow', 'comm.sheetsUpdateRow']);
++
++const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
++
++/** What the run did, in counts: "Sent 11 emails and saved 3 records." */
++export function describeWork(steps: RunSummaryStep[]): { text: string; sentSomething: boolean } {
++  const sent = new Map<string, number>();
++  let saved = 0;
++  let replied = false;
++  let pictures = 0;
++  for (const s of steps) {
++    if (s.status !== 'success') continue;
++    const kind = SENDS[s.nodeType];
++    if (kind) sent.set(s.nodeType, (sent.get(s.nodeType) ?? 0) + s.itemCount);
++    else if (SAVES.has(s.nodeType)) saved += s.itemCount;
++    else if (s.nodeType === 'comm.respondWebhook' && s.itemCount > 0) replied = true;
++    else if (s.nodeType === 'ai.image') pictures += s.itemCount;
++  }
++  const parts: string[] = [];
++  for (const [type, n] of sent) if (n > 0) parts.push(`sent ${plural(n, SENDS[type]![0], SENDS[type]![1])}`);
++  if (saved > 0) parts.push(`saved or changed ${plural(saved, 'record', 'records')}`);
++  if (pictures > 0) parts.push(`made ${plural(pictures, 'picture', 'pictures')}`);
++  if (replied) parts.push('answered the website visitor');
++  const sentSomething = [...sent.values()].some((n) => n > 0) || saved > 0;
++  if (!parts.length) return { text: '', sentSomething };
++  const joined = parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
++  return { text: joined.charAt(0).toUpperCase() + joined.slice(1), sentSomething };
++}
++
++/**
++ * One sentence for the run history list. Saved with the run when it ends.
++ * Examples: "Sent 11 emails and saved or changed 11 records."
++ *           "Stopped at “Email: Rent reminder”: the Google account is signed out. Nothing was sent."
++ */
++export function summarizeRun(input: { status: 'success' | 'failed' | 'cancelled'; errorSummary: string | null; steps: RunSummaryStep[]; failedStepName?: string | null }): string {
++  const work = describeWork(input.steps);
++  if (input.status === 'success') {
++    if (work.text) return `${work.text}.`;
++    const ran = input.steps.filter((s) => s.status === 'success').length;
++    return ran ? `Finished. Nothing needed sending this time (${plural(ran, 'step', 'steps')} ran).` : 'Finished. There was nothing to do.';
++  }
++  if (input.status === 'cancelled') return work.text ? `Cancelled. Before that it ${lowerFirst(work.text)}.` : 'Cancelled before anything was sent.';
++  const why = explainError(input.errorSummary);
++  const where = input.failedStepName ? `Stopped at “${input.failedStepName}”: ` : 'Stopped: ';
++  const after = work.sentSomething ? ` Before stopping it ${lowerFirst(work.text)}.` : ' Nothing was sent or changed.';
++  return `${where}${lowerFirst(why.title)}.${after}`;
++}
++
++function lowerFirst(s: string) {
++  // Keep names like "Google" or "PMS" capitalised.
++  return /^(Google|PMS|AI|Gmail)\b/.test(s) ? s : s.charAt(0).toLowerCase() + s.slice(1);
++}
+diff --git a/packages/shared/src/index.ts b/packages/shared/src/index.ts
+index dafb324..9cd7a4e 100644
+--- a/packages/shared/src/index.ts
++++ b/packages/shared/src/index.ts
+@@ -18,3 +18,5 @@ export * from './performance.js';
+ export * from './custom-steps.js';
+ export * from './search.js';
+ export * from './execution-preview.js';
++export * from './explain.js';
++export * from './attention.js';
+diff --git a/packages/shared/src/schedule.ts b/packages/shared/src/schedule.ts
+index 671aefe..9139333 100644
+--- a/packages/shared/src/schedule.ts
++++ b/packages/shared/src/schedule.ts
+@@ -144,12 +144,29 @@ export function describeSchedule(s: ScheduleSettings): string {
+       return n === 1 ? `Every ${unit.replace(/s$/, '')}` : `Every ${n} ${unit}`;
+     }
+     case 'cron':
+-      return `Cron “${s.cron ?? ''}”`;
++      return describeCron(s.cron ?? '') ?? `Cron “${s.cron ?? ''}”`;
+     default:
+       return 'Unknown schedule';
+   }
+ }
+ 
++/**
++ * Plain words for the simple cron patterns people (and n8n imports) use most:
++ * "0 9 * * *" → "Every day at 9:00 AM", "30 14 * * 1,4" → "Every Monday and Thursday at 2:30 PM",
++ * "0 10 25 * *" → "On the 25th of every month at 10:00 AM". Anything else → null.
++ */
++export function describeCron(cron: string): string | null {
++  const m = /^(\d{1,2}) (\d{1,2}) (\*|\d{1,2}) \* (\*|[0-6](?:,[0-6])*)$/.exec(cron.trim().replace(/\s+/g, ' '));
++  if (!m) return null;
++  const [min, hour, dom, dow] = [Number(m[1]), Number(m[2]), m[3]!, m[4]!];
++  if (min > 59 || hour > 23) return null;
++  const time = `${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
++  if (dom !== '*' && dow !== '*') return null;
++  if (dom !== '*') return Number(dom) >= 1 && Number(dom) <= 31 ? describeSchedule({ mode: 'monthly', dayOfMonth: dom, time }) : null;
++  if (dow !== '*') return describeSchedule({ mode: 'weekly', weekdays: dow.split(','), time });
++  return describeSchedule({ mode: 'daily', time });
++}
++
+ /** Current date and time in a time zone as "YYYY-MM-DD HH:MM" (for "is this in the past?"). */
+ export function nowInZone(timezone: string, now = new Date()): string {
+   const p = Object.fromEntries(

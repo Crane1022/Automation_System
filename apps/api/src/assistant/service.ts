@@ -149,7 +149,7 @@ export class AssistantService {
 
   constructor(private d: AssistantDeps) {
     this.live.setMaxListeners(1000);
-    this.agents = new AgentRegistry(d.repos, d.credentials);
+    this.agents = new AgentRegistry(d.repos, d.credentials, d.skills);
     this.knowledge = new KnowledgeService(d.repos);
   }
 

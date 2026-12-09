@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { Bot, CheckCircle2, Circle, Database, GlobeLock, KeySquare, Mail, Radio, Sheet, Webhook, Wrench, type LucideIcon } from '@lucide/vue';
 import type { Credential, CredentialProvider } from '@widebed/shared';
@@ -53,6 +53,31 @@ const cards: Card[] = [
 
 const connections = (card: Card) => (card.provider ? store.byProvider(card.provider).filter((c) => !card.match || card.match(c)) : []);
 const connectedCount = computed(() => cards.filter((c) => !c.builtIn && connections(c).some((x) => x.status === 'connected')).length);
+const isOn = (card: Card) => !!card.builtIn || connections(card).length > 0;
+
+/* Filter: All / Connected / Not connected. The highlight slides; cards reflow smoothly (TransitionGroup). */
+const FILTERS = [
+  { key: 'all', label: 'All', w: 64 },
+  { key: 'on', label: 'Connected', w: 100 },
+  { key: 'off', label: 'Not connected', w: 124 },
+] as const;
+const filter = ref<(typeof FILTERS)[number]['key']>('all');
+const filterLeft = computed(() => {
+  let x = 0;
+  for (const f of FILTERS) {
+    if (f.key === filter.value) return x;
+    x += f.w;
+  }
+  return 0;
+});
+const shown = computed(() => cards.filter((c) => filter.value === 'all' || (filter.value === 'on') === isOn(c)));
+
+/** A card that leaves is pinned where it stood, so the others can glide into its place. */
+function pinLeaving(el: Element) {
+  const e = el as HTMLElement;
+  Object.assign(e.style, { left: `${e.offsetLeft}px`, top: `${e.offsetTop}px`, width: `${e.offsetWidth}px`, height: `${e.offsetHeight}px` });
+}
+
 function connect(card: Card) {
   router.push({ path: '/credentials', query: { add: card.add } });
 }
@@ -60,10 +85,28 @@ function connect(card: Card) {
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1280px] mx-auto">
-    <PageHeader title="Integrations" :subtitle="`The outside services your workflows can use. ${connectedCount} of ${cards.length - 1} connected.`" />
+    <PageHeader title="Integrations" :subtitle="`The outside services your workflows can use. ${connectedCount} of ${cards.length - 1} connected.`">
+      <div class="relative flex p-[3px] rounded-lg border border-line bg-surface shadow-[var(--shadow-card)]" role="group" aria-label="Show integrations">
+        <span
+          class="absolute top-[3px] bottom-[3px] rounded-md bg-brand-soft transition-[transform,width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+          :style="{ width: FILTERS.find((f) => f.key === filter)!.w + 'px', transform: `translateX(${filterLeft}px)` }"
+          aria-hidden="true"
+        />
+        <button
+          v-for="f in FILTERS"
+          :key="f.key"
+          class="relative h-7 rounded-md text-[12.5px] font-medium transition-colors duration-200"
+          :class="filter === f.key ? 'text-brand' : 'text-muted hover:text-ink'"
+          :style="{ width: f.w + 'px' }"
+          :aria-pressed="filter === f.key"
+          data-no-loading
+          @click="filter = f.key"
+        >{{ f.label }}</button>
+      </div>
+    </PageHeader>
 
-    <div class="grid sm:grid-cols-2 xl:grid-cols-4 gap-4">
-      <div v-for="(card, idx) in cards" :key="card.key" class="animate-in card p-4 flex flex-col gap-3" :style="{ '--i': idx }">
+    <TransitionGroup tag="div" name="reflow" @before-leave="pinLeaving" class="relative grid sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div v-for="(card, idx) in shown" :key="card.key" class="animate-in card lift p-4 flex flex-col gap-3" :style="{ '--i': idx }">
         <div class="flex items-center gap-3">
           <span class="size-10 rounded-lg grid place-items-center shrink-0" :class="card.tint"><component :is="card.icon" class="size-5" /></span>
           <div class="min-w-0">
@@ -91,14 +134,16 @@ function connect(card: Card) {
           <template v-else-if="canManage">
             <p v-if="card.setupNeeded?.()" class="text-[12px] text-warn mb-2 flex gap-1.5"><Wrench class="size-3.5 shrink-0 mt-0.5" />{{ card.setupNeeded?.() }}</p>
             <div class="flex gap-2">
-              <button class="btn-primary h-8 flex-1" :disabled="!!card.setupNeeded?.()" @click="connect(card)">{{ connections(card).length ? 'Add another' : 'Connect' }}</button>
+              <!-- Only services not yet connected get the strong blue button -->
+              <button :class="connections(card).length ? 'btn-secondary' : 'btn-primary'" class="h-8 flex-1" :disabled="!!card.setupNeeded?.()" @click="connect(card)">{{ connections(card).length ? 'Add another' : 'Connect' }}</button>
               <RouterLink v-if="connections(card).length" to="/credentials" class="btn-secondary h-8">Manage</RouterLink>
             </div>
           </template>
           <p v-else-if="!connections(card).length" class="text-[12px] text-subtle">Ask an IT Admin to connect it.</p>
         </div>
       </div>
-    </div>
+    </TransitionGroup>
+    <p v-if="!shown.length" class="card p-6 text-center text-[13px] text-muted">{{ filter === 'on' ? 'Nothing is connected yet.' : 'Everything is connected.' }}</p>
 
     <p class="text-[12px] text-subtle mt-6">
       Passwords and keys are encrypted on the server and never shown again. Every connection can be limited to one department on the Credentials page.

@@ -159,9 +159,14 @@ export const agentInputSchema = z.object({
     pms: z.boolean(),
     browser: z.boolean(),
     websites: z.union([z.literal('all'), z.array(z.string().max(100)).max(50)]),
-    knowledge: z.boolean().default(true),
-    messaging: z.boolean().default(false),
-    skills: z.union([z.literal('all'), z.array(z.string().max(100)).max(50)]).default('all'),
+    // No `.default(...)` here: a `.default` fires on OMISSION, which would make a client that
+    // simply doesn't send one of these (an old cached build, a hand-built request) silently
+    // widen whatever an admin already saved. `.optional()` instead lets AgentRegistry see the
+    // omission as `undefined` and decide what it means — the existing value on update, a fixed
+    // baseline on create (see `resolveTools` in assistant/agents.ts) — never a wire-level default.
+    knowledge: z.boolean().optional(),
+    messaging: z.boolean().optional(),
+    skills: z.union([z.literal('all'), z.array(z.string().max(100)).max(50)]).optional(),
   }),
   memoryEnabled: z.boolean(),
   canDelegate: z.boolean().default(false),

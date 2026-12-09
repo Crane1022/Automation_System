@@ -35,10 +35,21 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  /** Remembered on this device only to pick the start-up screen (app outline or logo). */
+  function rememberSignedIn(on: boolean) {
+    try {
+      if (on) localStorage.setItem('wb-signed-in', '1');
+      else localStorage.removeItem('wb-signed-in');
+    } catch {
+      /* storage unavailable */
+    }
+  }
+
   onAuthStateChanged(auth, async (u) => {
     firebaseUser.value = u;
     if (u) await loadProfile();
     else profile.value = null;
+    rememberSignedIn(!!profile.value);
     ready.value = true;
     readyResolve();
   });
@@ -47,12 +58,14 @@ export const useAuthStore = defineStore('auth', () => {
     await setPersistence(auth, remember ? browserLocalPersistence : browserSessionPersistence);
     await signInWithEmailAndPassword(auth, email, password);
     await loadProfile();
+    rememberSignedIn(!!profile.value);
     if (profile.value) api('/me/session', { method: 'POST' }).catch(() => undefined);
   }
 
   async function logout() {
     await signOut(auth);
     profile.value = null;
+    rememberSignedIn(false);
   }
 
   const resetPassword = (email: string) => sendPasswordResetEmail(auth, email);

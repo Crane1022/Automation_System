@@ -13,6 +13,9 @@ import EmptyState from '@/components/ui/EmptyState.vue';
 import DailyRunsChart from '@/components/DailyRunsChart.vue';
 import type { AttentionReport, DailyRunStats } from '@widebed/shared';
 import TodayPanel from '@/components/today/TodayPanel.vue';
+import CountUp from '@/components/ui/CountUp.vue';
+
+const RANGES = ['1', '7', '30', '90'] as const;
 
 interface Stats {
   workflows: { total: number; active: number; inactive: number } | null;
@@ -94,12 +97,20 @@ const uptime = computed(() => {
   <div class="p-6 lg:p-8 max-w-[1280px] mx-auto">
     <PageHeader :title="`Good to see you, ${auth.profile?.name?.split(' ')[0] ?? ''}`" subtitle="Here is what needs you, what ran today and what's coming up.">
       <div class="flex items-center gap-2">
-        <div class="flex rounded-md border border-line-strong bg-surface p-0.5">
+        <!-- Range picker: the highlight slides to the chosen button -->
+        <div class="relative flex rounded-lg border border-line bg-surface p-[3px] shadow-[var(--shadow-card)]">
+          <span
+            class="absolute top-[3px] bottom-[3px] w-11 rounded-md bg-brand-soft transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+            :style="{ transform: `translateX(${RANGES.indexOf(range) * 44}px)` }"
+            aria-hidden="true"
+          />
           <button
-            v-for="r in (['1', '7', '30', '90'] as const)"
+            v-for="r in RANGES"
             :key="r"
-            class="h-7 px-2.5 rounded text-[12px] font-medium"
-            :class="range === r ? 'bg-brand-soft text-brand' : 'text-muted hover:text-ink'"
+            class="relative w-11 h-7 rounded-md text-[12px] font-medium transition-colors duration-200"
+            :class="range === r ? 'text-brand' : 'text-muted hover:text-ink'"
+            :aria-pressed="range === r"
+            data-no-loading
             @click="range = r"
           >
             {{ r === '1' ? '24h' : r + 'd' }}
@@ -116,11 +127,11 @@ const uptime = computed(() => {
     <h2 class="section-title mb-3 mt-2">Numbers</h2>
     <Skeleton v-if="!stats && !error" kind="tiles" :rows="4" class="mb-4" />
     <div v-else class="grid grid-cols-2 xl:grid-cols-4 gap-4 mb-4">
-      <div v-for="(t, idx) in tiles" :key="t.label" class="animate-in card p-4" :style="{ '--i': idx }">
+      <div v-for="(t, idx) in tiles" :key="t.label" class="animate-in card lift p-4" :style="{ '--i': idx }">
         <div class="flex items-center justify-between text-muted text-[12px] font-medium">
           {{ t.label }}<component :is="t.icon" class="size-4 text-subtle" />
         </div>
-        <div class="text-[26px] font-semibold tracking-tight mt-1.5 tabular-nums" :class="t.tone">{{ t.value.toLocaleString() }}</div>
+        <div class="text-[28px] font-semibold tracking-tight mt-1.5 tabular-nums" :class="t.tone"><CountUp :value="t.value" /></div>
         <div class="text-[12px] text-subtle mt-0.5">{{ t.sub }}</div>
       </div>
     </div>
@@ -131,10 +142,10 @@ const uptime = computed(() => {
       <div class="card p-4">
         <div class="flex items-center justify-between text-muted text-[12px] font-medium">Success rate<Gauge class="size-4 text-subtle" /></div>
         <div class="text-[26px] font-semibold tracking-tight mt-1.5 tabular-nums">
-          {{ stats.executions.successRate === null ? '—' : stats.executions.successRate + '%' }}
+          <template v-if="stats.executions.successRate === null">—</template><CountUp v-else :value="stats.executions.successRate" suffix="%" />
         </div>
         <div class="h-2 rounded-full bg-bad-soft mt-3 overflow-hidden" v-if="stats.executions.successRate !== null">
-          <div class="h-full bg-ok rounded-full" :style="{ width: stats.executions.successRate + '%' }" />
+          <div class="h-full bg-ok rounded-full transition-[width] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)]" :style="{ width: stats.executions.successRate + '%' }" />
         </div>
         <div class="text-[12px] text-subtle mt-2">of finished executions (success ÷ success + failed)</div>
       </div>
@@ -181,7 +192,7 @@ const uptime = computed(() => {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="e in stats.recent" :key="e.executionId" class="hover:bg-surface-2 cursor-pointer" @click="router.push(`/executions/${e.executionId}`)">
+          <tr v-for="e in stats.recent" :key="e.executionId" class="hover:bg-surface-2 transition-colors cursor-pointer" @click="router.push(`/executions/${e.executionId}`)">
             <td class="table-cell font-medium">
               {{ e.workflowName }}
               <span v-if="e.isTestRun" class="chip ml-1.5">test</span>

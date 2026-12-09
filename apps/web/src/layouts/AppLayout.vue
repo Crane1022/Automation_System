@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
   Activity,
@@ -72,13 +72,29 @@ const groups = computed<NavGroup[]>(() =>
 );
 
 const isActive = (to: string) => (to === '/' ? route.path === '/' : route.path.startsWith(to));
-/** Active item: lighter navy with a blue bar on the left. */
+/** Active item: brighter text. Its lighter-navy background and blue bar are one shared marker that slides between items. */
 const itemClass = (to: string) => [
-  'relative flex items-center gap-2.5 h-8 px-2.5 rounded-md text-[13px] transition-[background-color,color,transform] duration-150 active:scale-[0.98]',
-  isActive(to)
-    ? 'bg-[var(--wb-nav-active)] text-[var(--wb-nav-ink)] font-medium before:absolute before:left-0 before:inset-y-1 before:w-[3px] before:rounded-full before:bg-[var(--wb-nav-accent)]'
-    : 'text-muted hover:bg-surface-2 hover:text-ink',
+  'relative z-[1] flex items-center gap-2.5 h-[34px] px-2.5 rounded-lg text-[13px] transition-[background-color,color,transform] duration-150 active:scale-[0.98]',
+  isActive(to) ? 'text-[var(--wb-nav-ink)] font-medium' : 'text-muted hover:bg-surface-2/60 hover:text-ink',
 ];
+
+/* The sliding marker: measured from the active link, so it follows the menu however it is grouped. */
+const navEl = ref<HTMLElement | null>(null);
+const marker = ref<{ top: number; height: number } | null>(null);
+/** No slide on the first placement, only when moving between items. */
+const markerReady = ref(false);
+function placeMarker() {
+  const el = navEl.value?.querySelector<HTMLElement>('[data-nav-active="true"]');
+  marker.value = el ? { top: el.offsetTop, height: el.offsetHeight } : null;
+}
+watch(() => route.path, () => nextTick(placeMarker));
+watch(groups, () => nextTick(placeMarker));
+onMounted(() => {
+  placeMarker();
+  requestAnimationFrame(() => (markerReady.value = true));
+  window.addEventListener('resize', placeMarker);
+});
+onBeforeUnmount(() => window.removeEventListener('resize', placeMarker));
 const initials = computed(() =>
   (auth.profile?.name ?? '?').split(/\s+/).map((p) => p[0]).slice(0, 2).join('').toUpperCase(),
 );
@@ -97,7 +113,7 @@ async function logout() {
       class="wb-nav fixed inset-y-0 left-0 z-40 w-[232px] border-r border-line flex flex-col transition-transform lg:static lg:translate-x-0"
       :class="mobileOpen ? 'translate-x-0' : '-translate-x-full'"
     >
-      <div class="h-14 flex items-center gap-2.5 px-4 border-b border-line">
+      <div class="h-[60px] flex items-center gap-2.5 px-4 border-b border-line">
         <img src="/favicon.svg" alt="" class="size-7" />
         <div class="leading-tight flex-1">
           <div class="text-[13.5px] font-semibold">Widebed</div>
@@ -105,15 +121,24 @@ async function logout() {
         </div>
         <NotificationBell class="hidden lg:block" placement="sidebar" />
       </div>
-      <nav class="flex-1 overflow-y-auto p-2">
-        <div class="h-6 px-2.5 flex items-center text-[11px] text-subtle">Overview</div>
-        <RouterLink to="/" :class="itemClass('/')" @click="mobileOpen = false">
+      <nav ref="navEl" class="relative flex-1 overflow-y-auto p-2">
+        <div
+          v-if="marker"
+          class="absolute left-2 right-2 rounded-lg bg-[var(--wb-nav-active)] pointer-events-none"
+          :class="markerReady ? 'transition-[top,height] duration-[340ms] ease-[cubic-bezier(0.22,1,0.36,1)]' : ''"
+          :style="{ top: marker.top + 'px', height: marker.height + 'px' }"
+          aria-hidden="true"
+        >
+          <span class="absolute left-0 inset-y-[7px] w-[3px] rounded-full bg-[var(--wb-nav-accent)]" />
+        </div>
+        <div class="h-7 px-2.5 flex items-center text-[11px] font-semibold uppercase tracking-[0.06em] text-subtle">Overview</div>
+        <RouterLink to="/" :class="itemClass('/')" :data-nav-active="isActive('/')" @click="mobileOpen = false">
           <LayoutDashboard class="size-4 shrink-0" /><span class="flex-1 truncate">Home</span>
         </RouterLink>
         <div v-for="g in groups" :key="g.key" class="mt-4">
-          <div class="h-6 px-2.5 flex items-center text-[11px] text-subtle">{{ g.label }}</div>
+          <div class="h-7 px-2.5 flex items-center text-[11px] font-semibold uppercase tracking-[0.06em] text-subtle">{{ g.label }}</div>
           <div class="space-y-0.5">
-            <RouterLink v-for="item in g.items" :key="item.to" :to="item.to" :class="itemClass(item.to)" @click="mobileOpen = false">
+            <RouterLink v-for="item in g.items" :key="item.to" :to="item.to" :class="itemClass(item.to)" :data-nav-active="isActive(item.to)" @click="mobileOpen = false">
               <component :is="item.icon" class="size-4 shrink-0" />
               <span class="flex-1 truncate">{{ item.label }}</span>
               <span v-if="item.phase" class="text-[10px] text-subtle">P{{ item.phase }}</span>
@@ -158,10 +183,11 @@ async function logout() {
         <span class="text-[13px] font-semibold flex-1">{{ route.meta.title }}</span>
         <NotificationBell placement="header" />
       </header>
-      <main class="flex-1 overflow-y-auto">
-        <!-- Pages slide in gently. Keyed by the page (not its id), so switching Assistant chats doesn't reload the page. -->
+      <main class="relative flex-1 overflow-y-auto">
+        <!-- Pages cross-fade (the old one fades while the new one rises in), so the screen never goes blank.
+             Keyed by the page (not its id), so switching Assistant chats doesn't reload the page. -->
         <RouterView v-slot="{ Component, route: r }">
-          <Transition name="page" mode="out-in">
+          <Transition name="route">
             <div v-if="r.meta.underConstruction" :key="'uc-' + r.path" class="max-w-4xl mx-auto p-6"><div class="card p-5 overflow-hidden"><UnderConstruction /></div></div>
             <component :is="Component" v-else :key="r.matched[r.matched.length - 1]?.path" />
           </Transition>

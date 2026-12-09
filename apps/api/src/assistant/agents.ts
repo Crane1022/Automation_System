@@ -6,6 +6,7 @@ import {
   blankAgent,
   hasPermission,
   type AgentInput,
+  type AgentTools,
   type AiAgent,
   type AppUser,
 } from '@widebed/shared';
@@ -13,6 +14,25 @@ import type { Repositories } from '../repositories/types.js';
 import type { CredentialService } from '../services/credential-service.js';
 import { badRequest, conflict, forbidden, notFound } from '../lib/http-error.js';
 import { newId, nowIso } from '../lib/ids.js';
+import type { SkillRegistry } from './skills.js';
+
+/**
+ * `tools.knowledge`/`messaging`/`skills` are optional on the wire (see schemas.ts) so omitting one
+ * never means "turn this off" or "allow everything" by accident. On create there is no existing
+ * agent to preserve, so an omitted field gets this fixed baseline; on update it keeps whatever the
+ * agent already has. Either way, an omission can never *widen* a saved agent's permissions.
+ */
+const TOOL_FIELD_BASELINE = { knowledge: true, messaging: false, skills: 'all' as const };
+
+function resolveTools(input: AgentTools, existing: AgentTools | null): AgentTools {
+  const base = existing ?? TOOL_FIELD_BASELINE;
+  return {
+    ...input,
+    knowledge: input.knowledge ?? base.knowledge ?? TOOL_FIELD_BASELINE.knowledge,
+    messaging: input.messaging ?? base.messaging ?? TOOL_FIELD_BASELINE.messaging,
+    skills: input.skills ?? base.skills ?? TOOL_FIELD_BASELINE.skills,
+  };
+}
 
 /**
  * AI Staff registry: who the AI employees are and who may use or change them.
@@ -21,7 +41,7 @@ import { newId, nowIso } from '../lib/ids.js';
 export class AgentRegistry {
   private seeded = false;
 
-  constructor(private repos: Repositories, private credentials: CredentialService) {}
+  constructor(private repos: Repositories, private credentials: CredentialService, private skills: SkillRegistry) {}
 
   canManage(user: AppUser) {
     return hasPermission(user, 'agent.manage');
@@ -103,6 +123,10 @@ export class AgentRegistry {
         if (!this.credentials.visibleTo(user, c)) throw badRequest('One of the chosen websites no longer exists');
       }
     }
+    if (Array.isArray(input.tools.skills)) {
+      const known = new Set(this.skills.list().map((s) => s.id));
+      if (input.tools.skills.some((id) => !known.has(id))) throw badRequest('One of the chosen Skills no longer exists');
+    }
     const ids = [...input.allowedUserIds, ...(input.managerIds ?? []), ...(input.approverIds ?? [])];
     if (ids.length) {
       const known = new Set((await this.repos.users.list(1000)).map((u) => u.uid));
@@ -114,7 +138,17 @@ export class AgentRegistry {
     if (!this.canManage(user)) throw forbidden('Only Admins can create AI employees');
     await this.checkInput(user, input);
     const now = nowIso();
-    const agent: AiAgent = { ...blankAgent(), ...input, agentId: newId('agent'), builtIn: false, createdBy: user.uid, createdAt: now, updatedAt: now, lastActiveAt: null };
+    const agent: AiAgent = {
+      ...blankAgent(),
+      ...input,
+      tools: resolveTools(input.tools, null),
+      agentId: newId('agent'),
+      builtIn: false,
+      createdBy: user.uid,
+      createdAt: now,
+      updatedAt: now,
+      lastActiveAt: null,
+    };
     await this.repos.agents.create(agent);
     return agent;
   }
@@ -137,7 +171,7 @@ export class AgentRegistry {
     }
     await this.checkInput(user, input);
     if (a.builtIn && input.status === 'archived') throw badRequest('The Widebed Assistant can be switched off, but not archived');
-    const patch: Partial<AiAgent> = { ...input, updatedAt: nowIso() };
+    const patch: Partial<AiAgent> = { ...input, tools: resolveTools(input.tools, a.tools), updatedAt: nowIso() };
     await this.repos.agents.update(agentId, patch);
     return { ...a, ...patch } as AiAgent;
   }

@@ -40,9 +40,9 @@
   --color-info: var(--wb-info);
   --color-info-soft: var(--wb-info-soft);
 
-  --radius-card: 10px;
-  --shadow-card: 0 1px 2px rgb(15 23 42 / 0.05);
-  --shadow-pop: 0 8px 24px rgb(15 23 42 / 0.14);
+  --radius-card: 12px;
+  --shadow-card: 0 1px 2px rgb(15 23 42 / 0.04), 0 1px 1px rgb(15 23 42 / 0.02);
+  --shadow-pop: 0 1px 2px rgb(15 23 42 / 0.04), 0 12px 28px -8px rgb(15 23 42 / 0.18);
 }
 
 :root {
@@ -54,7 +54,7 @@
   --wb-line-strong: #cbd3df;
   --wb-ink: #0f172a;
   --wb-muted: #4f5d73;
-  --wb-subtle: #8693a7;
+  --wb-subtle: #66758c;
 
   --wb-brand: #1e40af;
   --wb-brand-hover: #1a3794;
@@ -92,7 +92,7 @@
   --wb-nav-accent: #5b8def;
   --wb-nav-ink: #f1f5fb;
   --wb-nav-muted: #b3bfd6;
-  --wb-nav-subtle: #6f7f9e;
+  --wb-nav-subtle: #8696b5;
   color-scheme: light;
 }
 
@@ -105,7 +105,7 @@
   --wb-line-strong: #2b4167;
   --wb-ink: #e4ebf7;
   --wb-muted: #a0b0cb;
-  --wb-subtle: #6a7fa2;
+  --wb-subtle: #7d91b3;
 
   --wb-brand: #4c8dff;
   --wb-brand-hover: #6aa0ff;
@@ -174,10 +174,11 @@ body {
 }
 @utility btn {
   @apply relative inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-md text-[13px] font-medium border select-none disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap;
-  transition: background-color 0.15s var(--ease-out), border-color 0.15s var(--ease-out), color 0.15s var(--ease-out), box-shadow 0.15s var(--ease-out), transform 0.1s var(--ease-out);
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), box-shadow 0.18s var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 @utility btn-primary {
   @apply btn bg-brand text-brand-ink border-brand hover:bg-brand-hover hover:border-brand-hover;
+  &:not(:disabled):hover { box-shadow: 0 6px 16px -6px color-mix(in srgb, var(--wb-brand) 60%, transparent); }
 }
 @utility btn-secondary {
   @apply btn bg-surface text-ink border-line-strong hover:bg-surface-2;
@@ -228,14 +229,21 @@ body {
    One small set of animations used everywhere. Everything turns off for people who ask their
    computer for less motion (prefers-reduced-motion). */
 :root {
-  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Three speeds, two curves. Everything moves on transform and opacity. */
+  --dur-fast: 140ms;  /* hover, press, menus */
+  --dur-base: 240ms;  /* pages, panels, fades */
+  --dur-slow: 420ms;  /* entrances, charts */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
 }
 
 @keyframes wb-fade-up {
-  from { opacity: 0; transform: translateY(6px); }
+  from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: none; }
 }
+@keyframes wb-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+@keyframes wb-draw { from { stroke-dashoffset: 1200; } to { stroke-dashoffset: 0; } }
+@keyframes wb-ping { 0% { transform: scale(1); opacity: 0.55; } 100% { transform: scale(2.6); opacity: 0; } }
 @keyframes wb-fade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes wb-pop {
   from { opacity: 0; transform: translateY(8px) scale(0.97); }
@@ -267,11 +275,13 @@ body {
    "backwards" (not "both"): once finished, the element keeps no transform, so it doesn't become its own layer
    and pop-up menus inside one row are not covered by the next row. */
 .animate-in {
-  animation: wb-fade-up 0.28s var(--ease-out) backwards;
-  animation-delay: calc(min(var(--i, 0), 12) * 35ms);
+  animation: wb-fade-up var(--dur-slow) var(--ease-out) backwards;
+  animation-delay: calc(min(var(--i, 0), 12) * 40ms);
 }
 .animate-pop { animation: wb-pop 0.22s var(--ease-out) both; }
-.animate-menu { animation: wb-menu 0.14s var(--ease-out) both; transform-origin: top right; }
+.animate-menu { animation: wb-menu 0.2s var(--ease-spring) both; transform-origin: top right; }
+/* A soft ring that spreads from a status dot while something is live */
+.animate-ping-soft { animation: wb-ping 1.4s cubic-bezier(0, 0, 0.2, 1) infinite; }
 
 /* Skeleton placeholders while data loads */
 .skeleton {
@@ -282,9 +292,14 @@ body {
 }
 
 /* Buttons: a small press, and a spinner while what they started is still running (lib/loading.ts). */
+.btn-primary:not(:disabled):hover,
+.btn-secondary:not(:disabled):hover,
+.btn-danger:not(:disabled):hover { transform: translateY(-1px); }
 .btn:not(:disabled):active,
-button.btn-primary:not(:disabled):active,
-button.btn-secondary:not(:disabled):active { transform: scale(0.97); }
+.btn-primary:not(:disabled):active,
+.btn-secondary:not(:disabled):active,
+.btn-ghost:not(:disabled):active,
+.btn-danger:not(:disabled):active { transform: scale(0.97); }
 .is-loading {
   color: transparent !important;
   pointer-events: none;
@@ -304,12 +319,31 @@ button.btn-secondary:not(:disabled):active { transform: scale(0.97); }
   animation: wb-spin 0.6s linear infinite;
 }
 .btn-primary.is-loading, .bg-brand.is-loading { --wb-spin: var(--wb-brand-ink); }
+/* Done tick after a change worked (lib/loading.ts) */
+@keyframes wb-tick { from { transform: translateY(-1px) rotate(-45deg) scale(0); } to { transform: translateY(-1px) rotate(-45deg) scale(1); } }
+.is-done { color: transparent !important; }
+.is-done:not(.absolute):not(.fixed) { position: relative; }
+.is-done > * { visibility: hidden; }
+.is-done::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 11px;
+  height: 6px;
+  border-left: 2px solid var(--wb-ok);
+  border-bottom: 2px solid var(--wb-ok);
+  transform: translateY(-1px) rotate(-45deg);
+  animation: wb-tick 0.32s var(--ease-spring) both;
+}
+.btn-primary.is-done, .bg-brand.is-done { background-color: var(--wb-ok) !important; border-color: var(--wb-ok) !important; }
+.btn-primary.is-done::after, .bg-brand.is-done::after { border-color: #fff; }
 
 /* Cards that can be clicked lift a little */
 .card-hover {
-  transition: transform 0.18s var(--ease-out), box-shadow 0.18s var(--ease-out), border-color 0.18s var(--ease-out);
+  transition: transform 0.22s var(--ease-out), box-shadow 0.22s var(--ease-out), border-color 0.22s var(--ease-out);
 }
-.card-hover:hover { transform: translateY(-2px); box-shadow: var(--shadow-pop); }
+.card-hover:hover { transform: translateY(-2px); box-shadow: var(--shadow-pop); border-color: var(--wb-line-strong); }
 
 /* “Thinking” dots */
 .dots { display: inline-flex; gap: 3px; align-items: center; }
@@ -318,10 +352,17 @@ button.btn-secondary:not(:disabled):active { transform: scale(0.97); }
 .dots > span:nth-child(3) { animation-delay: 0.3s; }
 
 /* Page changes */
-.page-enter-active { transition: opacity 0.2s var(--ease-out), transform 0.2s var(--ease-out); }
+.page-enter-active { transition: opacity var(--dur-base) var(--ease-out), transform 0.32s var(--ease-out); }
 .page-leave-active { transition: opacity 0.1s ease-in; }
 .page-enter-from { opacity: 0; transform: translateY(6px); }
 .page-leave-to { opacity: 0; }
+
+/* Pages inside the app: the old and new page cross-fade, so the screen never goes empty in between.
+   The leaving page is lifted out of the flow (its parent <main> is "relative") so the two don't stack. */
+.route-enter-active { transition: opacity var(--dur-base) var(--ease-out), transform 0.32s var(--ease-out); }
+.route-leave-active { transition: opacity 0.14s ease-in; position: absolute; top: 0; left: 0; right: 0; pointer-events: none; }
+.route-enter-from { opacity: 0; transform: translateY(6px); }
+.route-leave-to { opacity: 0; }
 
 /* Pop-ups */
 .modal-enter-active { transition: opacity 0.18s var(--ease-out); }
@@ -338,6 +379,9 @@ button.btn-secondary:not(:disabled):active { transform: scale(0.97); }
 /* Editor: a node that is running pulses, a node that just succeeded flashes green once */
 .wb-node-running { animation: wb-ring 1.2s ease-out infinite; }
 .wb-node-done { animation: wb-flash-ok 0.7s ease-out 1; }
+
+/* Chart bars grow up from the axis on first show */
+.wb-grow-bar { transform-box: fill-box; transform-origin: bottom; animation: wb-grow 0.6s var(--ease-out) backwards; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
@@ -373,6 +417,9 @@ button svg {
 .vue-flow__edge.wb-edge-active .vue-flow__edge-path {
   stroke: var(--wb-ok);
   stroke-width: 2.25;
+  /* The line draws itself from the finished step toward the next one, once */
+  stroke-dasharray: 1200;
+  animation: wb-draw 0.7s var(--ease-out) backwards;
 }
 .vue-flow__edge-textbg {
   fill: var(--wb-canvas);
@@ -454,14 +501,26 @@ button svg {
 .agent-working { animation: wb-breathe 1.6s ease-in-out infinite; }
 
 /* Cards lift a little on hover */
-.lift { transition: transform 0.18s var(--ease-out), box-shadow 0.18s var(--ease-out), border-color 0.18s; }
-.lift:hover { transform: translateY(-2px); box-shadow: var(--shadow-pop); }
+.lift { transition: transform 0.22s var(--ease-out), box-shadow 0.22s var(--ease-out), border-color 0.22s; }
+.lift:hover { transform: translateY(-2px); box-shadow: var(--shadow-pop); border-color: var(--wb-line-strong); }
 
 /* Small menus pop in from their button */
 .pop-enter-active { transition: opacity 0.14s var(--ease-out), transform 0.16s var(--ease-spring); transform-origin: top right; }
 .pop-leave-active { transition: opacity 0.1s ease-in; }
 .pop-enter-from { opacity: 0; transform: scale(0.95) translateY(-4px); }
 .pop-leave-to { opacity: 0; }
+
+/* Save bar: slides up with a slight spring */
+.savebar-enter-active { transition: opacity 0.2s var(--ease-out), translate 0.38s var(--ease-spring); }
+.savebar-leave-active { transition: opacity 0.16s ease-in, translate 0.2s ease-in; }
+.savebar-enter-from, .savebar-leave-to { opacity: 0; translate: 0 140%; }
+
+/* Card grids that are filtered: cards glide to their new place, leaving ones fade out */
+.reflow-move { transition: transform 0.36s var(--ease-out); }
+.reflow-enter-active { transition: opacity 0.26s var(--ease-out), transform 0.3s var(--ease-out); }
+.reflow-leave-active { transition: opacity 0.16s ease-in, transform 0.16s ease-in; position: absolute; }
+.reflow-enter-from { opacity: 0; transform: translateY(8px) scale(0.98); }
+.reflow-leave-to { opacity: 0; transform: scale(0.97); }
 
 /* Lists that animate items in and out (chat list) */
 .list-move, .list-enter-active, .list-leave-active { transition: all 0.22s var(--ease-out); }

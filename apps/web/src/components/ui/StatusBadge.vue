@@ -24,7 +24,7 @@ const label = computed(() => props.status.charAt(0).toUpperCase() + props.status
   <span class="inline-flex items-center gap-1.5 rounded-full font-medium transition-colors duration-300" :class="[cls, size === 'md' ? 'h-6 px-2.5 text-[12px]' : 'h-5 px-2 text-[11px]']">
     <!-- A live “ping” while something is running or queued -->
     <span class="relative size-1.5">
-      <span v-if="['running', 'queued', 'waiting'].includes(status)" class="absolute inset-0 rounded-full bg-current animate-ping opacity-60" />
+      <span v-if="['running', 'queued', 'waiting'].includes(status)" class="absolute inset-0 rounded-full bg-current animate-ping-soft" />
       <span class="absolute inset-0 rounded-full bg-current" />
     </span>
     {{ label }}

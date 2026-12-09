@@ -72,17 +72,19 @@ const waitFor = async (fn: () => Promise<boolean> | boolean) => {
   throw new Error('condition not met');
 };
 
+/** The full agentInputSchema-shaped body, so a test can hand-pick exactly what `tools` contains (including omitting a key) without tripping other required-field validation. */
+function agentBody(overrides: Record<string, unknown> = {}) {
+  return {
+    name: 'Skill Bot', avatar: '🤖', color: 'slate', title: 'Ops helper', department: 'Ops', description: '', personality: '', communicationStyle: '', responsibilities: [], expertise: [], instructions: '',
+    aiCredentialId: null, model: null, temperature: null, maxOutputTokens: 4000, memoryEnabled: false, maxSteps: 8,
+    visibility: 'company', allowedUserIds: [], managerIds: [], approverIds: [], allowedRoles: [], status: 'active', templateId: null,
+    tools: { memory: false, workflows: true, pms: true, browser: false, messaging: true, websites: 'all', skills: 'all' },
+    ...overrides,
+  };
+}
+
 async function newAgent(uid: string, overrides: Record<string, unknown> = {}) {
-  const res = await request(app)
-    .post('/api/agents')
-    .set(as(uid))
-    .send({
-      name: 'Skill Bot', avatar: '🤖', color: 'slate', title: 'Ops helper', department: 'Ops', description: '', personality: '', communicationStyle: '', responsibilities: [], expertise: [], instructions: '',
-      aiCredentialId: null, model: null, temperature: null, maxOutputTokens: 4000, memoryEnabled: false, maxSteps: 8,
-      visibility: 'company', allowedUserIds: [], managerIds: [], approverIds: [], allowedRoles: [], status: 'active', templateId: null,
-      tools: { memory: false, workflows: true, pms: true, browser: false, messaging: true, websites: 'all', skills: 'all' },
-      ...overrides,
-    });
+  const res = await request(app).post('/api/agents').set(as(uid)).send(agentBody(overrides));
   expect(res.status).toBe(201);
   return res.body.agentId as string;
 }
@@ -402,6 +404,56 @@ describe('"Let it act without asking" never bypasses a Skill\'s own approval gat
     } finally {
       global.fetch = realFetch;
     }
+  });
+});
+
+describe('PUT /api/agents never silently widens tools on omission (merge, not replace)', () => {
+  it('an existing agent update that omits tools.skills keeps the agent\'s current allow-list, never resets it to \'all\'', async () => {
+    const agentId = await newAgent('boss', { tools: { memory: false, workflows: true, pms: true, browser: false, messaging: true, websites: 'all', skills: ['check_upcoming_bookings'] } });
+    const { skills, ...toolsWithoutSkills } = agentBody().tools as Record<string, unknown>;
+    const res = await request(app).put(`/api/agents/${agentId}`).set(as('boss')).send(agentBody({ tools: toolsWithoutSkills }));
+    expect(res.status).toBe(200);
+    expect(res.body.tools.skills).toEqual(['check_upcoming_bookings']); // preserved, not widened to 'all'
+  });
+
+  it('a new agent created with tools.skills omitted gets the fixed baseline (\'all\'), with no error', async () => {
+    const { skills, ...toolsWithoutSkills } = agentBody().tools as Record<string, unknown>;
+    const res = await request(app).post('/api/agents').set(as('boss')).send(agentBody({ tools: toolsWithoutSkills }));
+    expect(res.status).toBe(201);
+    expect(res.body.tools.skills).toBe('all');
+  });
+
+  it('explicitly granting a specific skill allow-list is honored exactly', async () => {
+    const agentId = await newAgent('boss', { tools: { memory: false, workflows: true, pms: true, browser: false, messaging: true, websites: 'all', skills: [] } });
+    const res = await request(app).put(`/api/agents/${agentId}`).set(as('boss')).send(agentBody({ tools: { memory: false, workflows: true, pms: true, browser: false, messaging: true, websites: 'all', skills: ['check_upcoming_bookings', 'send_guest_reminder'] } }));
+    expect(res.status).toBe(200);
+    expect(res.body.tools.skills).toEqual(['check_upcoming_bookings', 'send_guest_reminder']);
+  });
+
+  it('explicitly narrowing from \'all\' down to an empty allow-list is honored, not reverted', async () => {
+    const agentId = await newAgent('boss', { tools: { memory: false, workflows: true, pms: true, browser: false, messaging: true, websites: 'all', skills: 'all' } });
+    const res = await request(app).put(`/api/agents/${agentId}`).set(as('boss')).send(agentBody({ tools: { memory: false, workflows: true, pms: true, browser: false, messaging: true, websites: 'all', skills: [] } }));
+    expect(res.status).toBe(200);
+    expect(res.body.tools.skills).toEqual([]);
+  });
+
+  it('rejects an attempt to grant a Skill id that does not exist, on both create and update', async () => {
+    const createRes = await request(app).post('/api/agents').set(as('boss')).send(agentBody({ tools: { memory: false, workflows: true, pms: true, browser: false, messaging: true, websites: 'all', skills: ['not_a_real_skill'] } }));
+    expect(createRes.status).toBe(400);
+
+    const agentId = await newAgent('boss', { tools: { memory: false, workflows: true, pms: true, browser: false, messaging: true, websites: 'all', skills: ['check_upcoming_bookings'] } });
+    const updateRes = await request(app).put(`/api/agents/${agentId}`).set(as('boss')).send(agentBody({ tools: { memory: false, workflows: true, pms: true, browser: false, messaging: true, websites: 'all', skills: ['not_a_real_skill'] } }));
+    expect(updateRes.status).toBe(400);
+    // Rejected before saving — the agent's prior, valid allow-list is untouched.
+    const unchanged = await request(app).get(`/api/agents/${agentId}`).set(as('boss'));
+    expect(unchanged.body.agent.tools.skills).toEqual(['check_upcoming_bookings']);
+  });
+
+  it('a delegated (non-Admin) manager cannot widen tools at all, omitted or explicit — tools stay Admin-only', async () => {
+    const agentId = await newAgent('boss', { managerIds: ['ops'], tools: { memory: false, workflows: false, pms: false, browser: false, messaging: false, websites: 'all', skills: [] } });
+    const res = await request(app).put(`/api/agents/${agentId}`).set(as('ops')).send(agentBody({ tools: { memory: true, workflows: true, pms: true, browser: true, messaging: true, websites: 'all', skills: 'all' } }));
+    expect(res.status).toBe(200);
+    expect(res.body.tools).toEqual({ memory: false, workflows: false, pms: false, browser: false, messaging: false, websites: 'all', skills: [], knowledge: true });
   });
 });
 

@@ -8,6 +8,9 @@ import { computed, ref } from 'vue';
  *  - Button spinners: when you click a button and that click starts requests, the button shows
  *    a spinner and ignores more clicks until they finish. No code needed per button.
  *
+ *  - Done tick: when a button's change (save, test, connect…) finishes without an error, the button
+ *    shows a tick for a moment, so people see it worked.
+ *
  * Background polling (e.g. the Assistant checking for progress) passes `quiet` to api() and is ignored.
  */
 
@@ -20,6 +23,9 @@ const SHOW_AFTER_MS = 150;
 let lastButton: { el: HTMLElement; at: number } | null = null;
 const counts = new WeakMap<HTMLElement, number>();
 const timers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+/** Per button: did any of its requests change something, and did any fail? */
+const outcome = new WeakMap<HTMLElement, { changed: boolean; failed: boolean }>();
+const DONE_MS = 900;
 
 /** Remembers which button was just clicked (capture phase, before the click handler runs). */
 export function installClickTracking() {
@@ -44,6 +50,8 @@ function buttonStart(el: HTMLElement) {
   counts.set(el, n);
   el.setAttribute('aria-busy', 'true');
   if (n === 1) {
+    outcome.set(el, { changed: false, failed: false });
+    el.classList.remove('is-done');
     timers.set(
       el,
       setTimeout(() => {
@@ -53,13 +61,22 @@ function buttonStart(el: HTMLElement) {
   }
 }
 
-function buttonEnd(el: HTMLElement) {
+function buttonEnd(el: HTMLElement, ok: boolean, changed: boolean) {
+  const o = outcome.get(el) ?? { changed: false, failed: false };
+  o.changed ||= changed;
+  o.failed ||= !ok;
+  outcome.set(el, o);
   const n = Math.max(0, (counts.get(el) ?? 1) - 1);
   counts.set(el, n);
   if (n === 0) {
     clearTimeout(timers.get(el));
     el.classList.remove('is-loading');
     el.removeAttribute('aria-busy');
+    // A change that worked: a short tick (not for plain loading, and not if the button is gone).
+    if (o.changed && !o.failed && el.isConnected) {
+      el.classList.add('is-done');
+      setTimeout(() => el.classList.remove('is-done'), DONE_MS);
+    }
   }
 }
 
@@ -67,16 +84,16 @@ function buttonEnd(el: HTMLElement) {
  * Wraps one piece of work (a request or a page load). Returns the function to call when it ends.
  * `quiet` work (background polling) shows nothing.
  */
-export function track(opts: { quiet?: boolean } = {}): () => void {
+export function track(opts: { quiet?: boolean; changes?: boolean } = {}): (ok?: boolean) => void {
   if (opts.quiet) return () => undefined;
   pending.value++;
   const btn = claimButton();
   if (btn) buttonStart(btn);
   let done = false;
-  return () => {
+  return (ok = true) => {
     if (done) return;
     done = true;
     pending.value = Math.max(0, pending.value - 1);
-    if (btn) buttonEnd(btn);
+    if (btn) buttonEnd(btn, ok, !!opts.changes);
   };
 }
