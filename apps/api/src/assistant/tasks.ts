@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import {
   ISSUES_INSTRUCTION,
   describeSchedule,
@@ -62,8 +63,11 @@ const errMsg = (e: unknown) => (e as Error)?.message ?? String(e);
  */
 export class AgentTaskService {
   private running = new Map<string, AbortController>();
+  /** Live progress for the Task Center (Phase 3 Module G) — same "something changed, go re-fetch" pattern as the chat SSE. */
+  private live = new EventEmitter();
 
   constructor(private d: AgentTaskDeps) {
+    this.live.setMaxListeners(1000);
     d.bus.onCancelRequest((id) => this.running.get(id)?.abort(new Error('cancelled')));
     d.approvals.onDecision('task', (a, approved) => this.continueAfterDecision(a, approved));
     this.delegation = new Delegation({
@@ -95,6 +99,7 @@ export class AgentTaskService {
     }
     const steps = [...t.steps, { label: approved ? `Approved by ${who}: ${a.toolLabel}` : `Not approved by ${who}${a.note ? ` (“${a.note}”)` : ''}: ${a.toolLabel}`, status: approved ? ('done' as const) : ('error' as const), at: nowIso() }];
     await this.d.repos.agentTasks.update(t.taskId, { status: 'queued', steps, resume: { tool: a.tool, input: a.input, approved, approvalId: a.approvalId } });
+    this.emit(t.taskId);
     await this.enqueue({ ...t, status: 'queued' });
   }
 
@@ -132,6 +137,16 @@ export class AgentTaskService {
     const t = await this.d.repos.agentTasks.get(taskId);
     if (!t || !(await this.canSeeTask(user, t))) throw notFound('Task not found');
     return t;
+  }
+
+  /** Follow one task live ("something changed, re-fetch it") — the Task Center's SSE stream. Returns unsubscribe. */
+  async subscribe(user: AppUser, taskId: string, fn: () => void) {
+    await this.get(user, taskId);
+    this.live.on(taskId, fn);
+    return () => void this.live.off(taskId, fn);
+  }
+  private emit(taskId: string) {
+    this.live.emit(taskId);
   }
 
   /* ------------------------------------------------------------ one-time task */
@@ -200,6 +215,7 @@ export class AgentTaskService {
     } else if (t.status === 'queued') {
       await this.d.queue.remove(taskId).catch(() => false);
       await this.d.repos.agentTasks.update(taskId, { status: 'cancelled', completedAt: nowIso(), error: 'Cancelled before it started' });
+      this.emit(taskId);
     } else if (t.status === 'running') {
       this.running.get(taskId)?.abort(new Error('cancelled'));
       await this.d.bus.requestCancel(taskId);
@@ -212,6 +228,7 @@ export class AgentTaskService {
     if (t.runAsId !== user.uid && !this.reg.canManage(user)) throw forbidden('Only the person who gave the task or an Admin can run it again');
     if (t.status !== 'failed' && t.status !== 'cancelled') throw conflict('Only failed or cancelled tasks can be run again');
     await this.d.repos.agentTasks.update(taskId, { status: 'queued', attempt: t.attempt + 1, error: null, output: null, steps: [], files: [], startedAt: null, completedAt: null, durationMs: null, transcriptJson: null, resume: null, approvalId: null });
+    this.emit(taskId);
     await this.enqueue({ ...t, status: 'queued' });
   }
 
@@ -246,6 +263,7 @@ export class AgentTaskService {
     const completedAt = nowIso();
     const durationMs = t.startedAt ? Date.parse(completedAt) - Date.parse(t.startedAt) : null;
     await this.d.repos.agentTasks.update(t.taskId, { status, completedAt, durationMs, ...patch });
+    this.emit(t.taskId);
     if (t.scheduleId) await this.d.repos.agentSchedules.update(t.scheduleId, { lastStatus: status, lastTaskId: t.taskId }).catch(() => undefined);
     const done = { ...t, ...patch, status, completedAt, durationMs } as AgentTask;
     try {
@@ -356,6 +374,7 @@ export class AgentTaskService {
     this.running.set(taskId, ctrl);
     const startedAt = t.startedAt ?? nowIso(); // keeps the first start when continuing after an approval
     await this.d.repos.agentTasks.update(taskId, { status: 'running', startedAt, resume: null });
+    this.emit(taskId);
     t.startedAt = startedAt;
     const resume = t.resume ?? null;
     const transcript: TranscriptEntry[] | undefined = t.transcriptJson ? JSON.parse(t.transcriptJson) : undefined;
@@ -365,7 +384,10 @@ export class AgentTaskService {
     let tokens = { inputTokens: 0, outputTokens: 0 };
     let saving = Promise.resolve();
     const save = () => {
-      saving = saving.then(() => this.d.repos.agentTasks.update(taskId, { steps: [...steps], ...tokens })).catch(() => undefined);
+      saving = saving
+        .then(() => this.d.repos.agentTasks.update(taskId, { steps: [...steps], ...tokens }))
+        .then(() => this.emit(taskId))
+        .catch(() => undefined);
       return saving;
     };
 
@@ -438,6 +460,7 @@ export class AgentTaskService {
       else if ((err as any)?.retryable && t.attempt < t.maxAttempts) {
         // A busy or unreachable AI service: try once more after a short wait.
         await this.d.repos.agentTasks.update(taskId, { status: 'queued', attempt: t.attempt + 1, steps: [...steps, { label: `Attempt ${t.attempt} failed: ${errMsg(err)} — trying again`, status: 'error', at: nowIso() }] });
+        this.emit(taskId);
         setTimeout(() => void this.d.queue.add(taskId).catch(() => undefined), this.d.retryDelayMs ?? 30_000).unref?.();
       } else await this.finish(t, 'failed', { error: errMsg(err), steps, ...tokens });
     } finally {

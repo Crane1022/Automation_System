@@ -21,3 +21,4 @@ export * from './execution-preview.js';
 export * from './explain.js';
 export * from './attention.js';
 export * from './editor-help.js';
+export * from './skills.js';

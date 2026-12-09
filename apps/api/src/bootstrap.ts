@@ -20,6 +20,7 @@ import { AI_SCHEDULE_PREFIX, AgentTaskService } from './assistant/tasks.js';
 import { NotificationService } from './services/notifications.js';
 import { ApprovalService } from './assistant/approvals.js';
 import { BrowserSessions, playwrightLauncher, type BrowserLauncher } from './assistant/browser.js';
+import { SkillRegistry, registerBuiltInSkills } from './assistant/skills.js';
 import { newId, nowIso } from './lib/ids.js';
 
 export interface BuildOptions {
@@ -83,7 +84,9 @@ export function buildContext(config: Config, repos: Repositories, verifier: Toke
   });
 
   const browser = config.ASSISTANT_BROWSER ? new BrowserSessions(opts.browserLauncher ?? playwrightLauncher(), config.ASSISTANT_FILES_DIR) : null;
-  const assistant = new AssistantService({ repos, credentials, executions, browser, workflowWait: opts.assistantWorkflowWait });
+  const audit = createAuditLogger(repos.audit);
+  const skills = registerBuiltInSkills(new SkillRegistry());
+  const assistant = new AssistantService({ repos, credentials, executions, browser, registry, skills, audit, workflowWait: opts.assistantWorkflowWait });
   // AI Agent workflow steps run the assistant as the workflow's owner.
   executions.setAgentRunner(async (exec, req) => {
     const wf = await repos.workflows.get(exec.workflowId);
@@ -126,7 +129,6 @@ export function buildContext(config: Config, repos: Repositories, verifier: Toke
   const system = new SystemService({ repos, credentials, publicBaseUrl: config.PUBLIC_BASE_URL, webBaseUrl: config.CORS_ORIGINS[0] });
   const approvals = new ApprovalService({ repos, agents: assistant.agents, notifications, settings: () => system.settings() });
   assistant.useApprovals(approvals);
-  const audit = createAuditLogger(repos.audit);
   const agentTasks = new AgentTaskService({ repos, assistant, queue: agentQueue, scheduler, bus, notifications, approvals, audit, timeoutMs: config.AI_TASK_TIMEOUT_MS, retryDelayMs: opts.agentRetryDelayMs });
 
   executions.onFailure((id) => system.onRunFailed(id));
@@ -137,6 +139,7 @@ export function buildContext(config: Config, repos: Repositories, verifier: Toke
     executions,
     assistant,
     agentTasks,
+    skills,
     notifications,
     approvals,
     knowledge: assistant.knowledge,

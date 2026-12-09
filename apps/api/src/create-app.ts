@@ -18,6 +18,7 @@ import { agentsRouter } from './routes/agents.js';
 import { approvalsRouter } from './routes/approvals.js';
 import { knowledgeRouter } from './routes/knowledge.js';
 import { performanceRouter } from './routes/performance.js';
+import { skillsRouter } from './routes/skills.js';
 import { agentProjectsRouter, agentResponsibilitiesRouter, agentSchedulesRouter, agentTasksRouter, notificationsRouter } from './routes/agent-tasks.js';
 import { dashboardRouter, foldersRouter, meRouter, peopleRouter, nodeTypesRouter, schedulesRouter, systemRouter, usersRouter } from './routes/misc.js';
 
@@ -80,6 +81,7 @@ export function createApp(ctx: AppContext) {
   api.use('/approvals', approvalsRouter(ctx));
   api.use('/agent-projects', agentProjectsRouter(ctx));
   api.use('/knowledge', knowledgeRouter(ctx));
+  api.use('/skills', skillsRouter(ctx));
   api.use('/ai-performance', performanceRouter(ctx));
   api.use('/executions', executionsRouter(ctx));
   api.use('/node-types', nodeTypesRouter(ctx));

@@ -41,6 +41,7 @@ export const router = createRouter({
         { path: 'knowledge', component: () => import('@/views/KnowledgeView.vue'), meta: { underConstruction: true, title: 'Company Knowledge' } },
         { path: 'ai-approvals', component: () => import('@/views/AiApprovalsView.vue'), meta: { underConstruction: true, title: 'Approvals' } },
         { path: 'ai-schedules', component: () => import('@/views/AiSchedulesView.vue'), meta: { underConstruction: true, title: 'AI Schedules' } },
+        { path: 'skills', component: () => import('@/views/SkillsView.vue'), meta: { underConstruction: true, title: 'Skills Library' } },
         { path: 'ai-staff/:agentId/chat/:chatId?', component: () => import('@/views/AgentChatView.vue'), meta: { underConstruction: true, title: 'AI Staff' } },
         { path: 'assistant/:id?', redirect: (to) => `/ai-staff/widebed-assistant/chat${typeof to.params.id === 'string' && to.params.id ? `/${to.params.id}` : ''}` },
         { path: 'credentials', component: () => import('@/views/CredentialsView.vue'), meta: { title: 'Credentials' } },

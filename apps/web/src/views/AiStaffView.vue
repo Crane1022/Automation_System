@@ -119,7 +119,7 @@ const open = (a: AgentSummary) => {
   else if (a.canEdit) router.push(`/ai-staff/${a.agentId}/edit`);
 };
 const toolNames = (a: AgentSummary) =>
-  [a.canDelegate && 'Manager', a.tools.pms && 'PMS', a.tools.workflows && 'Workflows', a.tools.browser && 'Websites', a.tools.memory && 'Memory'].filter(Boolean) as string[];
+  [a.canDelegate && 'Manager', a.tools.pms && 'PMS', a.tools.workflows && 'Workflows', a.tools.browser && 'Websites', a.tools.messaging && 'Messaging', a.tools.memory && 'Memory'].filter(Boolean) as string[];
 const visibilityLabel = { private: 'Private', department: 'Department', company: 'Everyone' } as const;
 </script>
 

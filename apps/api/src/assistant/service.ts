@@ -4,6 +4,7 @@ import {
   DEFAULT_AGENT_ID,
   DEFAULT_ASSISTANT_SETTINGS,
   memorySecretProblem,
+  type AgentTools,
   type AiAgent,
   type AgentSummary,
   hasPermission,
@@ -16,6 +17,7 @@ import {
   type AssistantStep,
   type Credential,
 } from '@widebed/shared';
+import type { NodeRegistry } from '@widebed/nodes';
 import type { Repositories, StoredAssistantChat } from '../repositories/types.js';
 import { listAllCredentials, type CredentialService } from '../services/credential-service.js';
 import type { ExecutionService } from '../services/execution-service.js';
@@ -23,6 +25,7 @@ import { badRequest, conflict, forbidden, notFound } from '../lib/http-error.js'
 import { newId, nowIso } from '../lib/ids.js';
 import { runAgent, type AgentOutcome, type AgentStepEvent, type AgentTool, type TranscriptEntry } from './agent.js';
 import { MAX_MEMORIES, agentMemories, memoryTools, pmsTools, workflowTools } from './tools.js';
+import { skillsFor, skillTool, type SkillRegistry } from './skills.js';
 import { AgentRegistry, identityText } from './agents.js';
 import type { ApprovalService } from './approvals.js';
 import type { ToolGate } from './agent.js';
@@ -30,6 +33,7 @@ import { browserTools, type BrowserSessions, type SavedFile } from './browser.js
 import { KnowledgeService, knowledgeTools } from '../services/knowledge.js';
 import { CHAT_IMAGE_LIMITS, KNOWLEDGE_LIMITS, effectiveTools, myDay, ownCapableTools, type ChatImage } from '@widebed/shared';
 import { imageInfo } from '../services/image-info.js';
+import type { AuditFn } from '../services/audit.js';
 
 const SETTINGS_KEY = 'assistant';
 const MAX_TEXT = 4000;
@@ -78,6 +82,9 @@ export interface AssistantDeps {
   credentials: CredentialService;
   executions: ExecutionService;
   browser: BrowserSessions | null;
+  registry: NodeRegistry;
+  skills: SkillRegistry;
+  audit: AuditFn;
   /** For tests: wait settings of run_workflow. */
   workflowWait?: { waitMs?: number; pollMs?: number };
 }
@@ -175,7 +182,17 @@ export class AssistantService {
       if (!pms || pms.provider !== 'firebase_service_account') throw badRequest('Choose a Firebase project connection for PMS data');
       if (!pms.details.readOnly) throw badRequest(`For safety the assistant only uses read-only connections. Tick “Read-only” on “${pms.name}” first (Credentials → Access).`);
     }
-    const value: AssistantSettings = { enabled: !!input.enabled, aiCredentialId: input.aiCredentialId || null, pmsCredentialId: input.pmsCredentialId || null, browserEnabled: !!input.browserEnabled };
+    if (input.messagingCredentialId) {
+      const m = await this.d.repos.credentials.get(input.messagingCredentialId);
+      if (!m || m.provider !== 'api_key') throw badRequest('Choose an API key / token connection for guest messaging (e.g. GoHighLevel)');
+    }
+    const value: AssistantSettings = {
+      enabled: !!input.enabled,
+      aiCredentialId: input.aiCredentialId || null,
+      pmsCredentialId: input.pmsCredentialId || null,
+      browserEnabled: !!input.browserEnabled,
+      messagingCredentialId: input.messagingCredentialId || null,
+    };
     await this.d.repos.settings.set(SETTINGS_KEY, value);
     return value;
   }
@@ -185,6 +202,7 @@ export class AssistantService {
     const creds = await this.d.credentials.listVisible(user);
     const ai = s.aiCredentialId ? await this.d.repos.credentials.get(s.aiCredentialId) : null;
     const pms = s.pmsCredentialId ? await this.d.repos.credentials.get(s.pmsCredentialId) : null;
+    const messaging = s.messagingCredentialId ? await this.d.repos.credentials.get(s.messagingCredentialId) : null;
     const usable = (c: Credential | null) => !!c && this.d.credentials.usableBy(c, user.department);
     let problem: string | null = null;
     if (!s.enabled) problem = 'The assistant is switched off. An IT Admin can switch it on in “Set up the assistant”.';
@@ -199,6 +217,7 @@ export class AssistantService {
       aiName: ai ? `${ai.name}${ai.details.aiService ? ` · ${AI_SERVICE_INFO[ai.details.aiService].label}` : ''}` : null,
       pmsName: pms?.name ?? null,
       canUsePms: this.canUsePms(user, pms),
+      messagingName: messaging && usable(messaging) ? messaging.name : null,
       browserEnabled: s.browserEnabled,
       websites: s.browserEnabled ? creds.filter((c) => c.provider === 'website_login' && this.d.credentials.usableBy(c, user.department)).map((c) => ({ credentialId: c.credentialId, name: c.name })) : [],
       canManage: hasPermission(user, 'credential.manage'),
@@ -571,7 +590,22 @@ export class AssistantService {
   private async toolsFor(
     user: AppUser,
     chatId: string,
-    opts: { agentId?: string; memory?: boolean; knowledge?: boolean; workflows: boolean; pms: boolean; browser?: boolean; websites: string[] | 'all'; onFile?: (f: SavedFile) => Promise<void>; delegate?: { agent: AiAgent; chatId?: string; taskId?: string }; siteFilters?: (string[] | 'all')[] },
+    opts: {
+      agentId?: string;
+      memory?: boolean;
+      knowledge?: boolean;
+      workflows: boolean;
+      pms: boolean;
+      browser?: boolean;
+      websites: string[] | 'all';
+      onFile?: (f: SavedFile) => Promise<void>;
+      delegate?: { agent: AiAgent; chatId?: string; taskId?: string };
+      siteFilters?: (string[] | 'all')[];
+      /** Effective AgentTools (already narrowed by any manager's limit) — gates Skills (Phase 3). */
+      caps?: AgentTools;
+      /** The AI employee's own AI connection (for a Skill that itself calls the AI, e.g. propose_workflow). */
+      aiCredentialId?: string | null;
+    },
   ) {
     const s = await this.settings();
     const tools: AgentTool[] = opts.memory === false ? [] : [...memoryTools(this.d.repos, user, opts.agentId ?? DEFAULT_AGENT_ID)];
@@ -581,9 +615,13 @@ export class AssistantService {
       if ((await this.knowledge.list(user)).items.some((d) => !d.agentIds.length || d.agentIds.includes(agentId))) tools.push(...knowledgeTools(this.knowledge, user, agentId));
     }
     if (opts.workflows) tools.push(...workflowTools(this.d.repos, this.d.executions, user, this.d.workflowWait));
+    let pmsCredentialId: string | null = null;
     if (opts.pms && s.pmsCredentialId) {
       const pms = await this.d.repos.credentials.get(s.pmsCredentialId);
-      if (pms && this.canUsePms(user, pms)) tools.push(...pmsTools(this.d.credentials, pms.credentialId, user.department, pms.details.allowedCollections ?? []));
+      if (pms && this.canUsePms(user, pms)) {
+        pmsCredentialId = pms.credentialId;
+        tools.push(...pmsTools(this.d.credentials, pms.credentialId, user.department, pms.details.allowedCollections ?? []));
+      }
     }
     if (s.browserEnabled && this.d.browser && opts.browser !== false) {
       const matches = (list: string[] | 'all', c: { credentialId: string; name: string }) => list === 'all' || list.some((w) => w === c.credentialId || w.toLowerCase() === c.name.toLowerCase());
@@ -591,6 +629,15 @@ export class AssistantService {
         (c) => c.provider === 'website_login' && this.d.credentials.usableBy(c, user.department) && [opts.websites, ...(opts.siteFilters ?? [])].every((l) => matches(l, c)),
       );
       if (sites.length) tools.push(...browserTools({ sessions: this.d.browser, credentials: this.d.credentials, user, chatId, websites: sites, onFile: opts.onFile }));
+    }
+    // AI Skills (Phase 3): same gate every other tool goes through — one AgentTool per Skill this
+    // AI employee's effective capabilities (and its own `tools.skills` allow-list) permit.
+    if (opts.caps) {
+      const eligible = skillsFor(this.d.skills, opts.caps);
+      if (eligible.length) {
+        const skillCtx = { user, department: user.department, repos: this.d.repos, credentials: this.d.credentials, registry: this.d.registry, pmsCredentialId, aiCredentialId: opts.aiCredentialId ?? s.aiCredentialId, messagingCredentialId: s.messagingCredentialId, audit: this.d.audit };
+        for (const skill of eligible) tools.push(skillTool(skill, skillCtx));
+      }
     }
     // A manager can hand work to other AI staff (never from inside delegated work).
     if (opts.delegate?.agent.canDelegate && this.delegation) tools.push(...this.delegation(user, opts.delegate.agent, { chatId: opts.delegate.chatId ?? null, taskId: opts.delegate.taskId ?? null }));
@@ -607,8 +654,9 @@ export class AssistantService {
     const memories = agent && !agent.memoryEnabled ? [] : (await agentMemories(this.d.repos, user.uid, agent?.agentId ?? DEFAULT_AGENT_ID)).slice(0, MAX_MEMORIES);
     const t = todayInfo();
     const has = (prefix: string) => tools.some((x) => x.name.startsWith(prefix));
+    const skillCount = tools.filter((x) => x.name.startsWith('skill_')).length;
     return [
-      `What you can use right now: Company Knowledge ${has('search_knowledge') ? 'YES (search it for company rules and procedures before answering)' : 'NO'}, PMS data ${has('pms_') ? 'YES' : 'NO (not connected for this person)'}, workflows ${has('list_workflows') ? 'YES' : 'NO'}, web browser ${has('browser_') ? 'YES' : 'NO (switched off or no saved website)'}.`,
+      `What you can use right now: Company Knowledge ${has('search_knowledge') ? 'YES (search it for company rules and procedures before answering)' : 'NO'}, PMS data ${has('pms_') ? 'YES' : 'NO (not connected for this person)'}, workflows ${has('list_workflows') ? 'YES' : 'NO'}, web browser ${has('browser_') ? 'YES' : 'NO (switched off or no saved website)'}, Skills ${skillCount ? `YES (${skillCount} available — prefer a Skill over a general tool when one matches the request)` : 'NO'}.`,
       `You are talking with ${user.name} (${user.role.replace('_', ' ')}${user.department ? `, ${user.department} department` : ''}).`,
       `Today is ${t.weekday}, ${t.display} (${t.date}), Malaysia time.`,
       agent && !agent.memoryEnabled
@@ -697,6 +745,8 @@ export class AssistantService {
         browser: agent.tools.browser,
         websites: agent.tools.websites,
         delegate: { agent, chatId },
+        caps: ownCapableTools(agent),
+        aiCredentialId: agent.aiCredentialId,
         onFile: async (f) => {
           files.push({ fileId: f.fileId, name: f.name, size: f.size });
           await save();
@@ -784,6 +834,10 @@ export class AssistantService {
       // this delegation's own "who can I hand this to" preview (list_team) reads — one definition
       // of what a helper may use, not two that can quietly drift apart.
       const eff = effectiveTools(ownCapableTools(agent), lim);
+      // Skills are gated by the same flags their underlying tool groups are (usePms/useWorkflows),
+      // not just the raw capability intersection, so a headless run that turned PMS off can't reach
+      // a PMS-requiring Skill either.
+      const skillCaps: AgentTools = { ...eff, pms: req.usePms && eff.pms, workflows: req.useWorkflows && eff.workflows };
       let tools = await this.toolsFor(user, chatId, {
         agentId: agent.agentId,
         memory: agent.memoryEnabled && agent.tools.memory,
@@ -793,10 +847,17 @@ export class AssistantService {
         browser: eff.browser,
         websites: req.websites,
         siteFilters: [agent.tools.websites, lim ? lim.websites : 'all'],
+        caps: skillCaps,
+        aiCredentialId: agent.aiCredentialId,
         onFile: async (f) => void files.push(f),
         delegate: lim ? undefined : { agent, taskId: req.taskId },
       });
-      if (req.allowActions) tools = tools.map((t) => ({ ...t, approval: undefined, risk: undefined }));
+      // "Let it act without asking" was designed for the older, bounded set of risky tools (run a
+      // workflow, click a website button) that the workflow's own owner is choosing to pre-approve
+      // for their own systems. A Skill's risk level can mean something with a much wider blast
+      // radius (e.g. send_guest_reminder messages a real guest) — Skills always keep their own
+      // approval gate, no matter this workflow-level setting.
+      if (req.allowActions) tools = tools.map((t) => (t.name.startsWith('skill_') ? t : { ...t, approval: undefined, risk: undefined }));
       const transcript: TranscriptEntry[] = req.transcript?.length ? req.transcript : [{ role: 'user', text: req.goal }];
       const outcome = await runAgent({
         ai: await this.aiFor(user, agent, 'task'),

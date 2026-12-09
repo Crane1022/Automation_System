@@ -1,3 +1,5 @@
+import { intersectSkills } from './skills.js';
+
 /**
  * AI Staff — custom AI employees built on the Widebed Assistant engine.
  *
@@ -26,6 +28,10 @@ export interface AgentTools {
   websites: string[] | 'all';
   /** Look things up in Company Knowledge (missing = on). */
   knowledge?: boolean;
+  /** Send guest messages (WhatsApp/SMS) through the connection in AI Settings. Separate from `pms` — reading booking data and messaging a guest are different blast radii. Missing = off (Phase 3). */
+  messaging?: boolean;
+  /** Which Skills (packages/shared/src/skills.ts) it may use: skill ids, or 'all'. Missing = 'all' (Phase 3). */
+  skills?: string[] | 'all';
 }
 
 export interface AiAgent {
@@ -140,7 +146,9 @@ export function effectiveTools(own: AgentTools, limit?: AgentTools | null): Agen
     workflows: own.workflows && limit.workflows,
     pms: own.pms && limit.pms,
     browser: own.browser && limit.browser,
+    messaging: !!own.messaging && !!limit.messaging,
     websites: intersectWebsites(own.websites, limit.websites),
+    skills: intersectSkills(own.skills ?? 'all', limit.skills ?? 'all'),
   };
 }
 
@@ -153,7 +161,7 @@ export const AGENT_COLORS: Record<string, { label: string }> = {
   slate: { label: 'Slate' },
 };
 
-export const DEFAULT_AGENT_TOOLS: AgentTools = { memory: true, workflows: false, pms: false, browser: false, websites: 'all' };
+export const DEFAULT_AGENT_TOOLS: AgentTools = { memory: true, workflows: false, pms: false, browser: false, messaging: false, websites: 'all', skills: 'all' };
 
 export function blankAgent(): AgentInput {
   return {
@@ -235,7 +243,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
       personality: 'Calm, organised and to the point, like a reliable operations manager.',
       communicationStyle: 'Start with a 2–3 line summary, then details under short headings. End with recommended next steps.',
       instructions: 'For anything that needs more than one area (bookings + issues, finance + operations…), hand the parts to the right colleagues with the delegate tool, run independent parts at the same time, check their results against each other, then write one combined report.',
-      tools: { memory: true, workflows: true, pms: true, browser: false, websites: 'all' },
+      tools: { memory: true, workflows: true, pms: true, browser: false, websites: 'all', skills: 'all' },
       canDelegate: true,
     },
   },
@@ -252,7 +260,23 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
       responsibilities: ['Check today’s and tomorrow’s arrivals', 'Check departures', 'Search reservations', 'Flag booking problems (double bookings, missing details)', 'Prepare PMS reports'],
       expertise: ['Bookings', 'Guests', 'Occupancy'],
       instructions: 'Always look bookings up in the PMS before answering. Show guest name, unit, check-in and check-out dates. Flag anything unusual.',
-      tools: { memory: true, workflows: false, pms: true, browser: false, websites: 'all' },
+      tools: { memory: true, workflows: false, pms: true, browser: false, messaging: false, websites: 'all', skills: ['check_upcoming_bookings'] },
+    },
+  },
+  {
+    templateId: 'guest-comms-assistant',
+    pitch: 'Check-in instructions and guest messages (WhatsApp / SMS).',
+    agent: {
+      name: 'Guest Communication Assistant',
+      avatar: '💬',
+      color: 'brand',
+      title: 'Guest Communication',
+      department: 'Operations',
+      description: 'Finds guests who still need their check-in instructions and sends them a reminder.',
+      responsibilities: ['Find upcoming arrivals missing check-in instructions', 'Send guest reminders by WhatsApp or SMS', 'Keep a friendly, clear tone with guests'],
+      expertise: ['Guest messaging', 'Check-in', 'WhatsApp / SMS'],
+      instructions: 'Always say exactly what you are about to send and to whom before sending it. Never invent a phone number or guest name — look it up first.',
+      tools: { memory: true, workflows: false, pms: true, browser: false, messaging: true, websites: 'all', skills: ['find_missing_checkin_instructions', 'send_guest_reminder'] },
     },
   },
   {
@@ -268,7 +292,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
       responsibilities: ['Check outstanding utility bills', 'Organise expense information', 'Prepare financial summaries and reports'],
       expertise: ['Utility bills', 'Expenses', 'Reports'],
       instructions: 'Use exact amounts with RM and dates. Never pay, transfer or change anything on a website. Say clearly when data is missing.',
-      tools: { memory: true, workflows: true, pms: true, browser: true, websites: 'all' },
+      tools: { memory: true, workflows: true, pms: true, browser: true, messaging: false, websites: 'all', skills: ['generate_owner_statement_summary'] },
     },
   },
   {
@@ -284,7 +308,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
       responsibilities: ['Check attendance records', 'Find missing clock-ins', 'Summarise attendance', 'Prepare HR reports'],
       expertise: ['Attendance', 'Staff schedules'],
       instructions: 'Treat staff information as confidential: only share it with the person asking. Never guess attendance — check the records.',
-      tools: { memory: true, workflows: false, pms: true, browser: false, websites: 'all' },
+      tools: { memory: true, workflows: false, pms: true, browser: false, messaging: false, websites: 'all', skills: [] },
     },
   },
   {
@@ -300,7 +324,7 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
       responsibilities: ['Check unresolved issues', 'Find overdue maintenance', 'Track outstanding work', 'Write the daily operations summary'],
       expertise: ['Issues', 'Maintenance', 'Housekeeping'],
       instructions: 'Sort problems by urgency and age. For each issue show unit, what is wrong, how long it has been open and who has it.',
-      tools: { memory: true, workflows: true, pms: true, browser: false, websites: 'all' },
+      tools: { memory: true, workflows: true, pms: true, browser: false, messaging: false, websites: 'all', skills: ['identify_overdue_maintenance_tasks', 'generate_daily_operations_report'] },
     },
   },
   {
@@ -317,22 +341,22 @@ export const AGENT_TEMPLATES: AgentTemplate[] = [
       expertise: ['Social media', 'Copywriting', 'Campaigns'],
       personality: 'Creative, upbeat and on-brand.',
       communicationStyle: 'Give 2–3 options when writing content. Mark which one you recommend and why.',
-      tools: { memory: true, workflows: false, pms: false, browser: false, websites: 'all' },
+      tools: { memory: true, workflows: false, pms: false, browser: false, messaging: false, websites: 'all', skills: [] },
     },
   },
   {
     templateId: 'automation-assistant',
-    pitch: 'Runs workflows and investigates failed automations.',
+    pitch: 'Runs workflows, drafts new ones from a description, and investigates failed automations.',
     agent: {
       name: 'Automation Assistant',
       avatar: '⚙️',
       color: 'slate',
       title: 'Automation & Integrations',
       department: 'IT',
-      description: 'Runs published workflows, checks how they went and helps find out why an automation failed.',
-      responsibilities: ['Run published workflows when asked', 'Check workflow results', 'Investigate failed automations'],
+      description: 'Runs published workflows, checks how they went, drafts new workflows from a plain description, and helps find out why an automation failed.',
+      responsibilities: ['Run published workflows when asked', 'Check workflow results', 'Draft new workflows from a description for a person to review', 'Investigate failed automations'],
       expertise: ['Workflows', 'Webhooks', 'Integrations'],
-      tools: { memory: true, workflows: true, pms: false, browser: false, websites: 'all' },
+      tools: { memory: true, workflows: true, pms: false, browser: false, messaging: false, websites: 'all', skills: ['propose_workflow'] },
     },
   },
 ];

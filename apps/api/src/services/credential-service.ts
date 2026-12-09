@@ -292,7 +292,7 @@ export class CredentialService {
     else await this.o.repos.credentials.update(id, patch);
   }
 
-  /** For the HTTP Request node only (server side). */
+  /** Server-side only — the HTTP Request node and Skills that send through an API-key connection (e.g. send_guest_reminder). */
   async apiKey(id: string, department: string | null): Promise<ApiKeyAccess> {
     const c = await this.loadForRun(id, 'api_key', department);
     const s = await this.readSecret(id);

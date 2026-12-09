@@ -38,7 +38,13 @@ export function assistantRouter(ctx: AppContext) {
 
   r.put('/settings', ah(async (req, res) => {
     const body = z
-      .object({ enabled: z.boolean(), aiCredentialId: z.string().max(100).nullable(), pmsCredentialId: z.string().max(100).nullable(), browserEnabled: z.boolean() })
+      .object({
+        enabled: z.boolean(),
+        aiCredentialId: z.string().max(100).nullable(),
+        pmsCredentialId: z.string().max(100).nullable(),
+        browserEnabled: z.boolean(),
+        messagingCredentialId: z.string().max(100).nullable().default(null),
+      })
       .parse(req.body);
     const saved = await svc.saveSettings(req.user!, body);
     await ctx.audit({ actorId: req.user!.uid, action: 'assistant.settings', resourceType: 'settings', resourceId: 'assistant', metadata: { ...saved } });

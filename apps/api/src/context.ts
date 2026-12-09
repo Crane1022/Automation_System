@@ -17,6 +17,7 @@ import type { AgentTaskService } from './assistant/tasks.js';
 import type { NotificationService } from './services/notifications.js';
 import type { ApprovalService } from './assistant/approvals.js';
 import type { KnowledgeService } from './services/knowledge.js';
+import type { SkillRegistry } from './assistant/skills.js';
 
 /** Everything route handlers and workers need, created once at startup. */
 export interface AppContext {
@@ -32,6 +33,7 @@ export interface AppContext {
   notifications: NotificationService;
   approvals: ApprovalService;
   knowledge: KnowledgeService;
+  skills: SkillRegistry;
   browser: BrowserSessions | null;
   scheduler: Scheduler;
   bus: EventBus;

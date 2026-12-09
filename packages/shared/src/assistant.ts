@@ -74,9 +74,11 @@ export interface AssistantSettings {
   pmsCredentialId: string | null;
   /** Lets the assistant use the web browser with saved website logins. */
   browserEnabled: boolean;
+  /** API key connection (api_key, e.g. GoHighLevel) the "Send Guest Reminder" Skill sends through, or null. */
+  messagingCredentialId: string | null;
 }
 
-export const DEFAULT_ASSISTANT_SETTINGS: AssistantSettings = { enabled: false, aiCredentialId: null, pmsCredentialId: null, browserEnabled: false };
+export const DEFAULT_ASSISTANT_SETTINGS: AssistantSettings = { enabled: false, aiCredentialId: null, pmsCredentialId: null, browserEnabled: false, messagingCredentialId: null };
 
 /** What a signed-in person sees about the assistant's setup. */
 export interface AssistantStatus {
@@ -86,6 +88,7 @@ export interface AssistantStatus {
   aiName: string | null;
   pmsName: string | null;
   canUsePms: boolean;
+  messagingName: string | null;
   browserEnabled: boolean;
   websites: { credentialId: string; name: string }[];
   canManage: boolean;

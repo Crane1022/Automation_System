@@ -69,7 +69,7 @@ export class Delegation {
               does: a.description,
               responsibilities: a.responsibilities,
               skills: a.expertise,
-              canUse: [eff.knowledge !== false && 'company knowledge', eff.pms && 'PMS data', eff.workflows && 'workflows', eff.browser && 'saved websites'].filter(Boolean),
+              canUse: [eff.knowledge !== false && 'company knowledge', eff.pms && 'PMS data', eff.workflows && 'workflows', eff.browser && 'saved websites', eff.messaging && 'guest messaging'].filter(Boolean),
             };
           });
         },

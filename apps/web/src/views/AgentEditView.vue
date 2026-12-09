@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ArrowLeft, BookOpen, Brain, Briefcase, Check, Cpu, Lock, MessageSquare, RefreshCw, Save, ShieldCheck, Sparkles, UserCheck, Users, Wrench, X } from '@lucide/vue';
-import { AGENT_COLORS, blankAgent, type AgentInput, type AgentSummary, type AiAgent, type Credential, type PersonSummary } from '@widebed/shared';
+import { AGENT_COLORS, blankAgent, SKILL_CATEGORY_LABELS, type AgentInput, type AgentSummary, type AiAgent, type Credential, type PersonSummary, type SkillSummary } from '@widebed/shared';
 import PageHeader from '@/components/ui/PageHeader.vue';
 import AgentAvatar from '@/components/ai/AgentAvatar.vue';
 import AgentMemoryReview from '@/components/ai/AgentMemoryReview.vue';
@@ -25,6 +25,7 @@ const loading = ref(true);
 const saving = ref(false);
 const aiConns = ref<Credential[]>([]);
 const websites = ref<Credential[]>([]);
+const skills = ref<SkillSummary[]>([]);
 const people = ref<PersonSummary[]>([]);
 const models = ref<{ id: string; label: string }[]>([]);
 const modelsError = ref<string | null>(null);
@@ -39,12 +40,14 @@ const EMOJIS = ['🤖', '✨', '🧭', '🏨', '💰', '🧑‍💼', '🛠️',
 
 onMounted(async () => {
   try {
-    const [creds, ppl] = await Promise.all([
+    const [creds, ppl, sk] = await Promise.all([
       api<{ items: Credential[] }>('/credentials').catch(() => ({ items: [] as Credential[] })),
       api<{ items: PersonSummary[] }>('/people').catch(() => ({ items: [] as PersonSummary[] })),
+      api<{ items: SkillSummary[] }>('/skills').catch(() => ({ items: [] as SkillSummary[] })),
     ]);
     aiConns.value = creds.items.filter((c) => c.provider === 'ai_provider');
     websites.value = creds.items.filter((c) => c.provider === 'website_login');
+    skills.value = sk.items;
     people.value = ppl.items;
     if (agentId.value) {
       const res = await api<{ agent?: AiAgent; summary: AgentSummary }>(`/agents/${agentId.value}`);
@@ -139,17 +142,30 @@ const useKnowledge = computed({
   get: () => form.value.tools.knowledge !== false,
   set: (v: boolean) => (form.value.tools.knowledge = v),
 });
-const allSites = computed({
-  get: () => form.value.tools.websites === 'all',
-  set: (v: boolean) => (form.value.tools.websites = v ? 'all' : []),
-});
-function toggleSite(id: string) {
-  const list = form.value.tools.websites === 'all' ? [] : [...form.value.tools.websites];
-  const i = list.indexOf(id);
-  if (i >= 0) list.splice(i, 1);
-  else list.push(id);
-  form.value.tools.websites = list;
+/** An "all" checkbox plus a per-id toggle for a `string[] | 'all'` allow-list field (websites, skills). */
+function allowListToggle(get: () => string[] | 'all', set: (v: string[] | 'all') => void) {
+  const all = computed({
+    get: () => get() === 'all',
+    set: (v: boolean) => set(v ? 'all' : []),
+  });
+  const toggle = (id: string) => {
+    const cur = get();
+    const list = cur === 'all' ? [] : [...cur];
+    const i = list.indexOf(id);
+    if (i >= 0) list.splice(i, 1);
+    else list.push(id);
+    set(list);
+  };
+  return { all, toggle };
 }
+const { all: allSites, toggle: toggleSite } = allowListToggle(
+  () => form.value.tools.websites,
+  (v) => (form.value.tools.websites = v),
+);
+const { all: allSkills, toggle: toggleSkill } = allowListToggle(
+  () => form.value.tools.skills ?? 'all',
+  (v) => (form.value.tools.skills = v),
+);
 function toggleRole(r: string) {
   const i = form.value.allowedRoles.indexOf(r);
   if (i >= 0) form.value.allowedRoles.splice(i, 1);
@@ -361,6 +377,10 @@ const ROLES = ['admin', 'it_admin', 'department_manager', 'employee'] as const;
               <input v-model="form.tools.browser" type="checkbox" class="size-4 mt-0.5 accent-[var(--color-brand)]" />
               <span><span class="block font-medium text-[13px]">Saved websites</span><span class="block text-[12px] text-muted">Logs in with saved logins (it never sees the passwords). Asks before risky clicks.</span></span>
             </label>
+            <label class="flex gap-3 items-start rounded-lg border border-line p-3 cursor-pointer hover:border-line-strong" :class="{ 'border-brand bg-brand-soft/40': form.tools.messaging }">
+              <input v-model="form.tools.messaging" type="checkbox" class="size-4 mt-0.5 accent-[var(--color-brand)]" />
+              <span><span class="block font-medium text-[13px]">Guest messaging</span><span class="block text-[12px] text-muted">Sends a WhatsApp/SMS to a guest through the connection in AI Settings. Always asks before sending.</span></span>
+            </label>
           </div>
           <label class="mt-2.5 flex gap-3 items-start rounded-lg border border-line p-3 cursor-pointer hover:border-line-strong" :class="{ 'border-brand bg-brand-soft/40': form.canDelegate }">
             <input v-model="form.canDelegate" type="checkbox" class="size-4 mt-0.5 accent-[var(--color-brand)]" />
@@ -383,6 +403,28 @@ const ROLES = ['admin', 'it_admin', 'department_manager', 'employee'] as const;
                 {{ w.name }}
               </button>
               <span v-if="!websites.length" class="text-[12px] text-subtle">No website logins saved yet (Credentials → Website login).</span>
+            </div>
+          </div>
+          <div class="mt-3 rounded-lg bg-surface-2 p-3 animate-in">
+            <div class="flex items-center gap-2">
+              <ShieldCheck class="size-3.5 text-muted" />
+              <span class="font-medium text-[13px]">AI Skills</span>
+              <label class="ml-auto flex items-center gap-2 text-[13px]"><input v-model="allSkills" type="checkbox" class="size-4 accent-[var(--color-brand)]" />All skills</label>
+            </div>
+            <p class="text-[12px] text-muted mt-1">Ready-made jobs, each still checked against the tools above and the person's own permissions.</p>
+            <div v-if="!allSkills" class="flex flex-wrap gap-1.5 mt-2">
+              <button
+                v-for="s in skills"
+                :key="s.id"
+                type="button"
+                class="chip h-7 px-2.5"
+                :title="s.description"
+                :class="Array.isArray(form.tools.skills) && form.tools.skills.includes(s.id) ? 'bg-brand-soft text-brand border-brand' : ''"
+                @click="toggleSkill(s.id)"
+              >
+                {{ s.name }} <span class="text-subtle">· {{ SKILL_CATEGORY_LABELS[s.category] }}</span>
+              </button>
+              <span v-if="!skills.length" class="text-[12px] text-subtle">No Skills registered.</span>
             </div>
           </div>
         </section>

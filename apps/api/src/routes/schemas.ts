@@ -160,6 +160,8 @@ export const agentInputSchema = z.object({
     browser: z.boolean(),
     websites: z.union([z.literal('all'), z.array(z.string().max(100)).max(50)]),
     knowledge: z.boolean().default(true),
+    messaging: z.boolean().default(false),
+    skills: z.union([z.literal('all'), z.array(z.string().max(100)).max(50)]).default('all'),
   }),
   memoryEnabled: z.boolean(),
   canDelegate: z.boolean().default(false),

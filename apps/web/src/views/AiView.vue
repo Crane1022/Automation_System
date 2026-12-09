@@ -18,9 +18,10 @@ const aiConnections = computed(() => store.byProvider('ai_provider'));
 const canManage = computed(() => auth.can('credential.manage'));
 
 const assistant = ref<AssistantStatus | null>(null);
-const form = ref<AssistantSettings>({ enabled: false, aiCredentialId: null, pmsCredentialId: null, browserEnabled: false });
+const form = ref<AssistantSettings>({ enabled: false, aiCredentialId: null, pmsCredentialId: null, browserEnabled: false, messagingCredentialId: null });
 const firebaseConnections = computed(() => store.byProvider('firebase_service_account'));
 const websites = computed(() => store.byProvider('website_login'));
+const apiKeyConnections = computed(() => store.byProvider('api_key'));
 const saving = ref(false);
 async function loadAssistant() {
   assistant.value = await api<AssistantStatus>('/assistant/status');
@@ -93,6 +94,14 @@ const steps = [
             <option v-for="c in firebaseConnections" :key="c.credentialId" :value="c.credentialId" :disabled="!c.details.readOnly">{{ c.name }}{{ c.details.readOnly ? '' : ' (not read-only — not allowed)' }}</option>
           </select>
           <p class="text-[11px] text-subtle mt-1">Only Department Managers, Admins and IT can ask about PMS data. Employees cannot.</p>
+        </div>
+        <div>
+          <label class="label">Guest messaging (e.g. GoHighLevel)</label>
+          <select v-model="form.messagingCredentialId" class="input">
+            <option :value="null">— none —</option>
+            <option v-for="c in apiKeyConnections" :key="c.credentialId" :value="c.credentialId">{{ c.name }}</option>
+          </select>
+          <p class="text-[11px] text-subtle mt-1">Lets AI staff send a WhatsApp reminder to a guest, with your approval first.</p>
         </div>
         <div class="md:col-span-2 rounded-md border border-line p-3">
           <label class="flex items-center gap-2 text-[13px]"><input v-model="form.browserEnabled" type="checkbox" class="accent-[var(--wb-brand)]" />Let the assistant use a web browser with saved website logins</label>

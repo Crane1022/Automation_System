@@ -41,6 +41,21 @@ export function agentTasksRouter(ctx: AppContext) {
     res.json({ items: await svc.list(req.user!, q) });
   }));
   r.get('/:id', ah(async (req, res) => res.json(await svc.get(req.user!, req.params.id))));
+  /** Live progress for one task: fires "changed" whenever a step, status or token count updates. */
+  r.get('/:id/stream', ah(async (req, res) => {
+    let closed = false;
+    const unsubscribe = await svc.subscribe(req.user!, req.params.id, () => {
+      if (!closed) res.write('event: changed\ndata: {}\n\n');
+    });
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    res.write('event: ready\ndata: {}\n\n');
+    const heartbeat = setInterval(() => res.write(': ping\n\n'), 15000);
+    req.on('close', () => {
+      closed = true;
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
+  }));
   r.post('/', ah(async (req, res) => {
     const body = z.object({ agentId: z.string().min(1).max(100), instructions: z.string().trim().min(1, 'Describe the task').max(4000), title: z.string().max(100).optional(), priority: priority.optional() }).parse(req.body);
     const t = await svc.create(req.user!, body);

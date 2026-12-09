@@ -410,6 +410,7 @@ const toolList = computed(() => {
     { name: 'PMS data', on: canPms.value, why: a.tools.pms ? 'Not connected for you' : 'Not part of its job' },
     { name: 'Run workflows', on: a.tools.workflows, why: 'Not part of its job' },
     { name: 'Saved websites', on: canSites.value, why: a.tools.browser ? 'Browser is off or no website saved' : 'Not part of its job' },
+    { name: 'Guest messaging', on: a.tools.messaging, why: 'Not part of its job' },
     { name: 'Memory', on: a.tools.memory, why: 'Switched off' },
     { name: 'Company Knowledge', on: a.tools.knowledge !== false, why: 'Switched off' },
   ];
