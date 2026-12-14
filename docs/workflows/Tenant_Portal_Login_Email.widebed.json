@@ -1,0 +1,612 @@
+{
+  "format": "widebed-automation/workflow",
+  "formatVersion": 1,
+  "exportedAt": "2026-12-14T08:25:39.207Z",
+  "workflow": {
+    "name": "Tenant portal: email the login",
+    "description": "Emails the tenant their Widebed tenant portal login (booking no., password, sign-in link) — the moment staff click \"Make password\" / \"Reset password\" in the PMS, and automatically a configurable number of days before check-in (default 3, on the workflow’s Settings page) for any booking that has not had one yet. Guides them to sign in, and to contact Widebed if they need help. Marks each booking with the arrival date it was sent for, so the daily run never emails the same check-in twice.",
+    "tags": [
+      "PMS",
+      "Tenants",
+      "Email"
+    ],
+    "definition": {
+      "schemaVersion": 1,
+      "nodes": [
+        {
+          "id": "a1",
+          "type": "trigger.webhook",
+          "name": "Password made in PMS",
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "config": {
+            "method": "POST",
+            "requireSignature": true,
+            "responseMode": "accepted",
+            "allowedOrigins": "",
+            "testData": "{\n  \"bookingNo\": \"T-039\",\n  \"tenantName\": \"Khairul Test\",\n  \"tenantEmail\": \"khairul@example.com\",\n  \"password\": \"pYnm7hZV\",\n  \"link\": \"https://widebed-assist.vercel.app/login?tab=tenant&b=T-039\",\n  \"loginFrom\": \"2027-02-22\",\n  \"loginUntil\": \"2027-07-01\"\n}"
+          },
+          "notes": "Called by the Owner Portal server right after staff click \"Make password\" / \"Reset password\" on a booking in the PMS, with the booking no., the password shown once, the link, and the tenant’s name and email. Paste this URL into the Owner Portal’s TENANT_PASSWORD_WEBHOOK_URL and redeploy — see the setup notes."
+        },
+        {
+          "id": "a2",
+          "type": "logic.filter",
+          "name": "Has booking no., password and an email",
+          "position": {
+            "x": 320,
+            "y": 0
+          },
+          "config": {
+            "conditions": [
+              {
+                "left": "{{ $json.body.bookingNo }}",
+                "operator": "isNotEmpty",
+                "right": ""
+              },
+              {
+                "left": "{{ $json.body.password }}",
+                "operator": "isNotEmpty",
+                "right": ""
+              },
+              {
+                "left": "{{ $json.body.tenantEmail }}",
+                "operator": "isNotEmpty",
+                "right": ""
+              }
+            ],
+            "combine": "and"
+          }
+        },
+        {
+          "id": "a3",
+          "type": "data.editFields",
+          "name": "Format the dates",
+          "position": {
+            "x": 640,
+            "y": 0
+          },
+          "config": {
+            "fields": [
+              {
+                "key": "loginFromDisplay",
+                "value": "{{ DateTime.fromISO($json.body.loginFrom).format('d MMM yyyy') }}"
+              },
+              {
+                "key": "loginUntilDisplay",
+                "value": "{{ DateTime.fromISO($json.body.loginUntil).format('d MMM yyyy') }}"
+              }
+            ],
+            "keepOthers": true,
+            "rename": [],
+            "remove": ""
+          }
+        },
+        {
+          "id": "a4",
+          "type": "comm.gmailSend",
+          "name": "Email the tenant (just made)",
+          "position": {
+            "x": 960,
+            "y": 0
+          },
+          "config": {
+            "to": "{{ $json.body.tenantEmail }}",
+            "subject": "Your Widebed Tenant Portal Login — Booking {{ $json.body.bookingNo }}",
+            "format": "html",
+            "body": "<p>Dear {{ $json.body.tenantName }},</p>\n<p>Your Widebed Tenant Portal account is now ready. You may sign in at any time to view your stay details, utility bills and more.</p>\n<p>\n🔗 <strong>Portal link:</strong> <a href=\"{{ $json.body.link }}\">{{ $json.body.link }}</a><br>\n🏷️ <strong>Booking no.:</strong> {{ $json.body.bookingNo }}<br>\n🔑 <strong>Password:</strong> {{ $json.body.password }}<br>\n📅 <strong>Sign-in period:</strong> {{ $json.loginFromDisplay }} – {{ $json.loginUntilDisplay }}\n</p>\n<p><strong>Please keep this password confidential</strong> — for your security it is shown to you only this once and cannot be retrieved again.</p>\n<p>If you have any trouble signing in, or need assistance with anything else, please reply to this email or contact our team — we are happy to help.</p>\n<p>Warm regards,<br><strong>Widebed</strong></p>",
+            "replyTo": "",
+            "fromName": "Widebed",
+            "keepItem": false,
+            "why": "Tenant portal password just made/reset for booking {{ $json.body.bookingNo }}"
+          },
+          "credentialId": "cred_gmail_sender"
+        },
+        {
+          "id": "a5",
+          "type": "data.firebaseRead",
+          "name": "Find the booking (to mark sent)",
+          "position": {
+            "x": 1280,
+            "y": 0
+          },
+          "config": {
+            "mode": "query",
+            "collection": "offlineBookings",
+            "where": [
+              {
+                "field": "bookingNo",
+                "op": "==",
+                "value": "\"{{ $json.body.bookingNo }}\""
+              }
+            ],
+            "orderBy": "",
+            "direction": "asc",
+            "limit": 1,
+            "saveAs": "booking"
+          },
+          "credentialId": "cred_pms_readonly",
+          "notes": "Looked up only to record the status below — if this fails for any reason, the email above has already gone out."
+        },
+        {
+          "id": "a6",
+          "type": "data.firebaseUpdate",
+          "name": "Mark login sent (just made)",
+          "position": {
+            "x": 1600,
+            "y": 0
+          },
+          "config": {
+            "collection": "offlineBookings",
+            "docId": "{{ ($json.booking||{}).id }}",
+            "data": "{\n  \"tenantPortalLoginSent\": \"{{ ($json.booking||{}).arrival }}\"\n}",
+            "mode": "fail"
+          },
+          "credentialId": "cred_pms_readonly",
+          "notes": "Records which arrival date the tenant was last emailed their login for. Branch B checks this before sending, so the 3-days-before run never emails the same arrival date twice; if the booking’s check-in date changes, this no longer matches and a fresh email goes out."
+        },
+        {
+          "id": "b1",
+          "type": "trigger.schedule",
+          "name": "Every day, 9:00 AM",
+          "position": {
+            "x": 0,
+            "y": 400
+          },
+          "config": {
+            "mode": "daily",
+            "time": "09:00",
+            "timezone": "Asia/Kuala_Lumpur"
+          }
+        },
+        {
+          "id": "b1b",
+          "type": "data.settings",
+          "name": "Reminder settings",
+          "position": {
+            "x": 160,
+            "y": 400
+          },
+          "config": {
+            "settings": [
+              {
+                "key": "daysBefore",
+                "label": "Days before check-in to send the login",
+                "kind": "number",
+                "value": 3,
+                "help": "How many days before arrival the password is auto-made and emailed.",
+                "group": ""
+              }
+            ],
+            "saveAs": "settings"
+          },
+          "notes": "Change this on the workflow’s Settings page (sliders button) without editing the step below."
+        },
+        {
+          "id": "b2",
+          "type": "data.firebaseRead",
+          "name": "Bookings checking in soon",
+          "position": {
+            "x": 320,
+            "y": 400
+          },
+          "config": {
+            "mode": "query",
+            "collection": "offlineBookings",
+            "where": [
+              {
+                "field": "arrival",
+                "op": "==",
+                "value": "{{ $today.plus($json.settings.daysBefore, 'days').toISODate() }}"
+              }
+            ],
+            "orderBy": "",
+            "direction": "asc",
+            "limit": 200
+          },
+          "credentialId": "cred_pms_readonly",
+          "notes": "Fires once per booking — only on the one day that is exactly \"Days before check-in\" (Settings page, default 3) before its check-in, so a booking is never auto-issued twice."
+        },
+        {
+          "id": "b3",
+          "type": "logic.filter",
+          "name": "Active bookings only",
+          "position": {
+            "x": 640,
+            "y": 400
+          },
+          "config": {
+            "conditions": [
+              {
+                "left": "{{ $json.status }}",
+                "operator": "equals",
+                "right": "active"
+              }
+            ],
+            "combine": "and"
+          }
+        },
+        {
+          "id": "b4",
+          "type": "data.httpRequest",
+          "name": "Make the tenant password (Owner Portal)",
+          "position": {
+            "x": 960,
+            "y": 400
+          },
+          "config": {
+            "method": "POST",
+            "url": "https://widebed-assist.vercel.app/api/tenant",
+            "auth": "cred_portal_automation_key",
+            "query": [],
+            "headers": [],
+            "bodyType": "fields",
+            "bodyFields": [
+              {
+                "key": "action",
+                "value": "issue"
+              },
+              {
+                "key": "bookingNo",
+                "value": "{{ $json.bookingNo }}"
+              }
+            ],
+            "body": "",
+            "timeoutMs": 15000,
+            "failOnHttpError": true
+          },
+          "onError": "errorOutput",
+          "notes": "Calls the Owner Portal’s own \"check-in email\" automation endpoint (action: issue). A booking that already has a password — e.g. staff already clicked \"Make password\" — answers 409 and that item goes to \"If it fails\" here, so it is never emailed a second time."
+        },
+        {
+          "id": "b5",
+          "type": "data.editFields",
+          "name": "Read the new password",
+          "position": {
+            "x": 1280,
+            "y": 400
+          },
+          "config": {
+            "fields": [
+              {
+                "key": "bookingNo",
+                "value": "{{ $json.body.bookingNo }}"
+              },
+              {
+                "key": "password",
+                "value": "{{ $json.body.password }}"
+              },
+              {
+                "key": "link",
+                "value": "{{ $json.body.link }}"
+              },
+              {
+                "key": "loginFromDisplay",
+                "value": "{{ DateTime.fromISO($json.body.loginFrom).format('d MMM yyyy') }}"
+              },
+              {
+                "key": "loginUntilDisplay",
+                "value": "{{ DateTime.fromISO($json.body.loginUntil).format('d MMM yyyy') }}"
+              }
+            ],
+            "keepOthers": false,
+            "rename": [],
+            "remove": ""
+          }
+        },
+        {
+          "id": "b6",
+          "type": "data.firebaseRead",
+          "name": "Find the booking",
+          "position": {
+            "x": 1600,
+            "y": 400
+          },
+          "config": {
+            "mode": "query",
+            "collection": "offlineBookings",
+            "where": [
+              {
+                "field": "bookingNo",
+                "op": "==",
+                "value": "\"{{ $json.bookingNo }}\""
+              }
+            ],
+            "orderBy": "",
+            "direction": "asc",
+            "limit": 1,
+            "saveAs": "booking"
+          },
+          "credentialId": "cred_pms_readonly"
+        },
+        {
+          "id": "b7",
+          "type": "logic.filter",
+          "name": "Not already sent for this arrival",
+          "position": {
+            "x": 1920,
+            "y": 400
+          },
+          "config": {
+            "conditions": [
+              {
+                "left": "{{ ($json.booking||{}).tenantPortalLoginSent }}",
+                "operator": "notEquals",
+                "right": "{{ ($json.booking||{}).arrival }}"
+              }
+            ],
+            "combine": "and"
+          },
+          "notes": "A safety net on top of the date filter above: if this exact arrival date was already emailed (e.g. a re-run, or a workflow test), it stops here instead of sending again. A changed check-in date no longer matches, so a real reschedule still gets a fresh email."
+        },
+        {
+          "id": "b8",
+          "type": "data.firebaseRead",
+          "name": "Tenant contact",
+          "position": {
+            "x": 2240,
+            "y": 320
+          },
+          "config": {
+            "mode": "get",
+            "collection": "tenants/{{($json.booking||{}).tenantId}}/private",
+            "docId": "contact",
+            "saveAs": "tenantContact"
+          },
+          "credentialId": "cred_pms_readonly",
+          "notes": "Most bookings: the tenant’s name and email, kept on their own tenant record."
+        },
+        {
+          "id": "b9",
+          "type": "data.firebaseRead",
+          "name": "Booking contact (fallback)",
+          "position": {
+            "x": 2560,
+            "y": 480
+          },
+          "config": {
+            "mode": "get",
+            "collection": "offlineBookings/{{($json.booking||{}).id}}/private",
+            "docId": "contact",
+            "saveAs": "bookingContact"
+          },
+          "credentialId": "cred_pms_readonly",
+          "notes": "Imported / Willow bookings that have no linked tenant record keep the guest’s name and email on the booking itself instead."
+        },
+        {
+          "id": "b10",
+          "type": "data.editFields",
+          "name": "Tenant name & email",
+          "position": {
+            "x": 2880,
+            "y": 400
+          },
+          "config": {
+            "fields": [
+              {
+                "key": "tenantName",
+                "value": "{{ (($json.tenantContact || {}).name || ($json.bookingContact || {}).name || '').trim() }}"
+              },
+              {
+                "key": "tenantEmail",
+                "value": "{{ ($json.tenantContact || {}).email || ($json.bookingContact || {}).email || '' }}"
+              }
+            ],
+            "keepOthers": true,
+            "rename": [],
+            "remove": ""
+          }
+        },
+        {
+          "id": "b11",
+          "type": "logic.filter",
+          "name": "Has an email on file",
+          "position": {
+            "x": 3200,
+            "y": 400
+          },
+          "config": {
+            "conditions": [
+              {
+                "left": "{{ $json.tenantEmail }}",
+                "operator": "isNotEmpty",
+                "right": ""
+              }
+            ],
+            "combine": "and"
+          }
+        },
+        {
+          "id": "b12",
+          "type": "comm.gmailSend",
+          "name": "Email the tenant (3 days before)",
+          "position": {
+            "x": 3520,
+            "y": 400
+          },
+          "config": {
+            "to": "{{ $json.tenantEmail }}",
+            "subject": "Your Widebed Tenant Portal Login — Booking {{ $json.bookingNo }}",
+            "format": "html",
+            "body": "<p>Dear {{ $json.tenantName }},</p>\n<p>Ahead of your upcoming check-in, your Widebed Tenant Portal account is now ready. You may sign in at any time to view your stay details, utility bills and more.</p>\n<p>\n🔗 <strong>Portal link:</strong> <a href=\"{{ $json.link }}\">{{ $json.link }}</a><br>\n🏷️ <strong>Booking no.:</strong> {{ $json.bookingNo }}<br>\n🔑 <strong>Password:</strong> {{ $json.password }}<br>\n📅 <strong>Sign-in period:</strong> {{ $json.loginFromDisplay }} – {{ $json.loginUntilDisplay }}\n</p>\n<p><strong>Please keep this password confidential</strong> — for your security it is shown to you only this once and cannot be retrieved again.</p>\n<p>If you have any trouble signing in, or need assistance with anything else, please reply to this email or contact our team — we are happy to help.</p>\n<p>Warm regards,<br><strong>Widebed</strong></p>",
+            "replyTo": "",
+            "fromName": "Widebed",
+            "keepItem": false,
+            "why": "Tenant portal password auto-made 3 days before check-in, booking {{ $json.bookingNo }}"
+          },
+          "credentialId": "cred_gmail_sender"
+        },
+        {
+          "id": "b13",
+          "type": "data.firebaseUpdate",
+          "name": "Mark login sent (3 days before)",
+          "position": {
+            "x": 3840,
+            "y": 400
+          },
+          "config": {
+            "collection": "offlineBookings",
+            "docId": "{{ ($json.booking||{}).id }}",
+            "data": "{\n  \"tenantPortalLoginSent\": \"{{ ($json.booking||{}).arrival }}\"\n}",
+            "mode": "fail"
+          },
+          "credentialId": "cred_pms_readonly",
+          "notes": "Same field Branch A writes. Stops this branch from re-emailing the same arrival date on a later run."
+        }
+      ],
+      "connections": [
+        {
+          "id": "c_a1_a2",
+          "source": "a1",
+          "sourceHandle": "main",
+          "target": "a2",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c_a2_a3",
+          "source": "a2",
+          "sourceHandle": "main",
+          "target": "a3",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c_a3_a4",
+          "source": "a3",
+          "sourceHandle": "main",
+          "target": "a4",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c_a4_a5",
+          "source": "a4",
+          "sourceHandle": "main",
+          "target": "a5",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c_a5_a6",
+          "source": "a5",
+          "sourceHandle": "main",
+          "target": "a6",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c_b1_b1b",
+          "source": "b1",
+          "sourceHandle": "main",
+          "target": "b1b",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c_b1b_b2",
+          "source": "b1b",
+          "sourceHandle": "main",
+          "target": "b2",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c_b2_b3",
+          "source": "b2",
+          "sourceHandle": "main",
+          "target": "b3",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c_b3_b4",
+          "source": "b3",
+          "sourceHandle": "main",
+          "target": "b4",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c_b4_b5",
+          "source": "b4",
+          "sourceHandle": "main",
+          "target": "b5",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c_b5_b6",
+          "source": "b5",
+          "sourceHandle": "main",
+          "target": "b6",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c_b6_b7",
+          "source": "b6",
+          "sourceHandle": "main",
+          "target": "b7",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c_b7_b8",
+          "source": "b7",
+          "sourceHandle": "main",
+          "target": "b8",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c_b8_b9",
+          "source": "b8",
+          "sourceHandle": "main",
+          "target": "b9",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c_b9_b10",
+          "source": "b9",
+          "sourceHandle": "main",
+          "target": "b10",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c_b10_b11",
+          "source": "b10",
+          "sourceHandle": "main",
+          "target": "b11",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c_b11_b12",
+          "source": "b11",
+          "sourceHandle": "main",
+          "target": "b12",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c_b12_b13",
+          "source": "b12",
+          "sourceHandle": "main",
+          "target": "b13",
+          "targetHandle": "main"
+        }
+      ],
+      "settings": {
+        "publishReminders": [
+          "Create 3 connections first, with these exact names, so they link automatically on import: \"Widebed PMS (tenant portal emails)\" (read-only OFF — it writes the sent-status mark), \"Owner Portal automation key\", and your sending Gmail account. See the setup notes for what each needs.",
+          "The \"Password made in PMS\" webhook: after publishing, paste its URL into the Owner Portal’s TENANT_PASSWORD_WEBHOOK_URL (Vercel env var) and redeploy — it then calls this on every staff \"Make password\" / \"Reset password\". See the setup notes that came with this file.",
+          "Test run \"Every day, 9:00 AM\" on a real booking arriving in exactly \"Days before check-in\" (Settings page, default 3) before switching this workflow Active, so it does not email a live tenant by mistake."
+        ]
+      }
+    }
+  },
+  "credentials": [
+    {
+      "credentialId": "cred_pms_readonly",
+      "name": "Widebed PMS (tenant portal emails)",
+      "provider": "firebase_service_account"
+    },
+    {
+      "credentialId": "cred_portal_automation_key",
+      "name": "Owner Portal automation key",
+      "provider": "api_key"
+    },
+    {
+      "credentialId": "cred_gmail_sender",
+      "name": "Sending Gmail account",
+      "provider": "google_oauth"
+    }
+  ]
+}
