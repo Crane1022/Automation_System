@@ -145,7 +145,8 @@
             "mode": "fail"
           },
           "credentialId": "cred_uKdsMd7Pcx5u4A",
-          "notes": "Records which arrival date the tenant was last emailed their login for. Branch B checks this before sending, so the 3-days-before run never emails the same arrival date twice; if the booking’s check-in date changes, this no longer matches and a fresh email goes out."
+          "onError": "continue",
+          "notes": "Records which arrival date the tenant was last emailed their login for. Branch B checks this before sending, so the 3-days-before run never emails the same arrival date twice; if the booking’s check-in date changes, this no longer matches and a fresh email goes out. \"If this step fails\" is set to Continue: the email above has already gone out, so a booking the lookup can't match (wrong/test booking no., or it was deleted) must not show the whole run as failed."
         },
         {
           "id": "b1",
@@ -454,7 +455,8 @@
             "mode": "fail"
           },
           "credentialId": "cred_uKdsMd7Pcx5u4A",
-          "notes": "Same field Branch A writes. Stops this branch from re-emailing the same arrival date on a later run."
+          "onError": "continue",
+          "notes": "Same field Branch A writes. Stops this branch from re-emailing the same arrival date on a later run. \"If this step fails\" is Continue, for the same reason as Branch A's equivalent step: the email has already gone out by this point."
         }
       ],
       "connections": [
