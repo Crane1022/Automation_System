@@ -173,7 +173,7 @@ const levels = [1, 2, 3, 4] as RiskLevel[];
                   <span v-if="a.editedFrom" class="chip h-5 text-[11px]">edited by {{ a.editedBy === auth.profile?.uid ? 'you' : 'an approver' }}</span>
                 </div>
                 <p class="text-[12px] text-subtle">
-                  For {{ a.requestedFor === auth.profile?.uid ? 'you' : a.requestedForName }} · {{ a.source === 'chat' ? 'in a chat' : 'background task' }} “{{ a.title }}” · {{ timeAgo(a.createdAt) }}
+                  For {{ a.requestedFor === auth.profile?.uid ? 'you' : a.requestedForName }} · {{ a.source === 'chat' ? 'in a chat' : a.source === 'group' ? 'in a group chat' : 'background task' }} “{{ a.title }}” · {{ timeAgo(a.createdAt) }}
                 </p>
               </div>
               <span v-if="a.status === 'pending'" class="text-[12px] shrink-0 inline-flex items-center gap-1" :class="Date.parse(a.expiresAt) - Date.now() < 3600_000 ? 'text-bad' : 'text-subtle'"><Clock class="size-3.5" />{{ left(a.expiresAt) }}</span>
@@ -203,6 +203,7 @@ const levels = [1, 2, 3, 4] as RiskLevel[];
               </template>
               <p v-else class="text-[12.5px] text-subtle">{{ a.whyNot }}.</p>
               <RouterLink v-if="a.source === 'task' && a.taskId" :to="{ path: '/ai-tasks', query: { task: a.taskId } }" class="text-[12.5px] text-brand hover:underline ml-auto">Open the task</RouterLink>
+              <RouterLink v-else-if="a.source === 'group' && a.chatId && a.requestedFor === auth.profile?.uid" :to="`/ai-group/${a.chatId}`" class="text-[12.5px] text-brand hover:underline ml-auto">Open the group chat</RouterLink>
               <RouterLink v-else-if="a.chatId && a.requestedFor === auth.profile?.uid" :to="`/ai-staff/${a.agentId}/chat/${a.chatId}`" class="text-[12.5px] text-brand hover:underline ml-auto">Open the chat</RouterLink>
             </div>
           </article>

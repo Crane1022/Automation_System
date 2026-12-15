@@ -118,8 +118,10 @@ export function executionsRouter(ctx: AppContext) {
     const e = await load(req);
     const wf = await repos.workflows.get(e.workflowId);
     if (!wf || !canRunWorkflow(req.user!, wf)) throw forbidden();
-    const result = await ctx.executions.retry(e.executionId, req.user!.uid);
-    await ctx.audit({ actorId: req.user!.uid, action: 'execution.retry', resourceType: 'execution', resourceId: e.executionId, metadata: { newExecutionId: result.executionId } });
+    // A caller that has seen the DUPLICATE_SIDE_EFFECT conflict and still wants to proceed sends this back.
+    const confirmDuplicateSideEffects = req.body?.confirmDuplicateSideEffects === true;
+    const result = await ctx.executions.retry(e.executionId, req.user!.uid, confirmDuplicateSideEffects);
+    await ctx.audit({ actorId: req.user!.uid, action: 'execution.retry', resourceType: 'execution', resourceId: e.executionId, metadata: { newExecutionId: result.executionId, confirmDuplicateSideEffects } });
     res.status(202).json(result);
   }));
 

@@ -346,6 +346,55 @@ describe('webhooks', () => {
     expect(exec.steps[1].outputData.true).toHaveLength(1);
   });
 
+  it('deduplicates retries with no Idempotency-Key header using a short content-hash fallback window (RETRY-04)', async () => {
+    const body = JSON.stringify({ tier: 'vip', guest: 'NoHeader' });
+    const sig = 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex');
+    const send = () => request(app).post(`/hooks/${token}`).set('content-type', 'application/json').set('x-widebed-signature', sig).send(body);
+    const a = await send();
+    const b = await send();
+    expect(a.status).toBe(202);
+    expect(b.body.executionId).toBe(a.body.executionId);
+    expect(b.body.deduplicated).toBe(true);
+  });
+
+  it('does not conflate two genuinely different payloads sent with no Idempotency-Key header', async () => {
+    const body1 = JSON.stringify({ tier: 'vip', guest: 'One' });
+    const body2 = JSON.stringify({ tier: 'vip', guest: 'Two' });
+    const sig1 = 'sha256=' + crypto.createHmac('sha256', secret).update(body1).digest('hex');
+    const sig2 = 'sha256=' + crypto.createHmac('sha256', secret).update(body2).digest('hex');
+    const a = await request(app).post(`/hooks/${token}`).set('content-type', 'application/json').set('x-widebed-signature', sig1).send(body1);
+    const b = await request(app).post(`/hooks/${token}`).set('content-type', 'application/json').set('x-widebed-signature', sig2).send(body2);
+    expect(a.body.executionId).not.toBe(b.body.executionId);
+    expect(b.body.deduplicated).toBe(false);
+  });
+
+  it('drops custom secret-shaped headers too, not just the fixed list (TRIG-04)', async () => {
+    const body = JSON.stringify({ tier: 'vip' });
+    const sig = 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex');
+    const res = await request(app)
+      .post(`/hooks/${token}`)
+      .set('content-type', 'application/json')
+      .set('x-widebed-signature', sig)
+      .set('idempotency-key', `hdr-${Date.now()}`)
+      .set('x-api-key', 'super-secret-value')
+      .send(body);
+    const exec = await waitFor(res.body.executionId);
+    const hookOut = exec.steps[0].outputData.main[0];
+    expect(hookOut.headers['x-api-key']).toBeUndefined();
+  });
+
+  it('records one audit entry per genuinely new webhook-triggered execution, never for a deduplicated repeat (AUDIT-02)', async () => {
+    const before = (await repos.audit.list(1000)).items.filter((a: any) => a.action === 'webhook.triggered').length;
+    const body = JSON.stringify({ tier: 'vip', guest: 'AuditCheck' });
+    const sig = 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex');
+    const idem = `audit-${Date.now()}`;
+    const send = () => request(app).post(`/hooks/${token}`).set('content-type', 'application/json').set('x-widebed-signature', sig).set('idempotency-key', idem).send(body);
+    await send();
+    await send();
+    const after = (await repos.audit.list(1000)).items.filter((a: any) => a.action === 'webhook.triggered').length;
+    expect(after).toBe(before + 1);
+  });
+
   it('rotates the URL, invalidating the old one', async () => {
     const rot = await request(app).post(`/api/workflows/${id}/webhooks/hook/rotate`).set(as('boss'));
     expect(rot.status).toBe(200);

@@ -445,8 +445,10 @@ export const BUILT_IN_TEMPLATES: WorkflowTemplate[] = [
           caseSensitive: false,
         }), position: { x: 320, y: 240 } },
         // Filled in the details form → look the guest up.
-        { ...n('g3', 'data.firebaseRead', 'Find guest by phone', { mode: 'query', collection: 'tenants/*/private', where: [{ field: 'kind', op: '==', value: 'tenant' }, { field: 'phoneKey', op: '==', value: '"{{ $json.body.profile.phoneKey }}"' }], limit: 1, saveAs: 'guestByPhone' }, true), position: { x: 640, y: 0 } },
-        { ...n('g4', 'data.firebaseRead', 'Find guest by email', { mode: 'query', collection: 'tenants/*/private', where: [{ field: 'kind', op: '==', value: 'tenant' }, { field: 'email', op: '==', value: "{{ $json.guestByPhone ? '' : $json.body.profile.email }}" }], limit: 1, saveAs: 'guestByEmail' }, true), position: { x: 960, y: 0 } },
+        // onError: 'continue' — if the lookup itself fails (e.g. a Firestore index still building), treat it the
+        // same as "not found" instead of stopping the chat: the guest is welcomed as a new visitor either way.
+        { ...n('g3', 'data.firebaseRead', 'Find guest by phone', { mode: 'query', collection: 'tenants/*/private', where: [{ field: 'kind', op: '==', value: 'tenant' }, { field: 'phoneKey', op: '==', value: '"{{ $json.body.profile.phoneKey }}"' }], limit: 1, saveAs: 'guestByPhone' }, true), position: { x: 640, y: 0 }, onError: 'continue' },
+        { ...n('g4', 'data.firebaseRead', 'Find guest by email', { mode: 'query', collection: 'tenants/*/private', where: [{ field: 'kind', op: '==', value: 'tenant' }, { field: 'email', op: '==', value: "{{ $json.guestByPhone ? '' : $json.body.profile.email }}" }], limit: 1, saveAs: 'guestByEmail' }, true), position: { x: 960, y: 0 }, onError: 'continue' },
         { ...n('g5', 'logic.if', 'Returning guest?', { conditions: [{ left: '{{ $json.guestByPhone || $json.guestByEmail }}', operator: 'isNotEmpty', right: '' }], combine: 'and' }), position: { x: 1280, y: 0 } },
         { ...n('g6', 'comm.respondWebhook', 'Welcome back', { bodyType: 'fields', bodyFields: [{ key: 'reply', value: 'Welcome back, {{ $json.body.profile.name }}! Great to see you again. How can I help you today?' }], text: '', statusCode: 200 }), position: { x: 1600, y: -80 } },
         { ...n('g7', 'comm.respondWebhook', 'Welcome a new guest', { bodyType: 'fields', bodyFields: [{ key: 'reply', value: 'Hi {{ $json.body.profile.name }}, nice to meet you! What are you looking for today? For example a place to stay, prices, your booking or help during your stay.' }], text: '', statusCode: 200 }), position: { x: 1600, y: 80 } },
@@ -462,12 +464,12 @@ export const BUILT_IN_TEMPLATES: WorkflowTemplate[] = [
           ],
           instructions: `Greetings, thanks and short replies such as “yes” or “ok” belong to FAQ. A message that starts with “${FORM_MARK}” (the call-back form) belongs to ${OWNER_CATEGORY}.`,
         }, true), position: { x: 640, y: 280 } },
-        { ...n('g14', 'data.firebaseRead', 'Find guest', { mode: 'query', collection: 'tenants/*/private', where: [{ field: 'kind', op: '==', value: 'tenant' }, { field: 'phoneKey', op: '==', value: '"{{ $json.body.profile.phoneKey }}"' }], limit: 1, saveAs: 'guest' }, true), position: { x: 960, y: 280 } },
-        { ...n('g15', 'data.firebaseRead', 'Their bookings', { mode: 'query', collection: 'offlineBookings', where: [{ field: 'tenantId', op: '==', value: "\"{{ $json.guest ? $json.guest.path.split('/')[1] : '' }}\"" }], limit: 10, saveAs: 'bookings' }, true), position: { x: 1280, y: 280 } },
+        { ...n('g14', 'data.firebaseRead', 'Find guest', { mode: 'query', collection: 'tenants/*/private', where: [{ field: 'kind', op: '==', value: 'tenant' }, { field: 'phoneKey', op: '==', value: '"{{ $json.body.profile.phoneKey }}"' }], limit: 1, saveAs: 'guest' }, true), position: { x: 960, y: 280 }, onError: 'continue' },
+        { ...n('g15', 'data.firebaseRead', 'Their bookings', { mode: 'query', collection: 'offlineBookings', where: [{ field: 'tenantId', op: '==', value: "\"{{ $json.guest ? $json.guest.path.split('/')[1] : '' }}\"" }], limit: 10, saveAs: 'bookings' }, true), position: { x: 1280, y: 280 }, onError: 'continue' },
         { ...n('g9', 'comm.sheetsRead', 'System Prompt', { spreadsheet: '', sheet: 'System Prompt', headerRow: 1, filters: [], returnMode: 'first', valueMode: 'formatted' }, true), position: { x: 1600, y: 280 } },
         { ...n('g10', 'ai.chatbot', 'Answer the question', {
           message: "{{ $('Chat message').item.json.body.message }}",
-          instructions: "{{ $json['System Prompt:'] }}\n\n[SYSTEM DATA]\nGuest name: {{ $('Chat message').item.json.body.profile.name }}\nGuest phone: {{ $('Chat message').item.json.body.profile.phone }}\nGuest email: {{ $('Chat message').item.json.body.profile.email }}\nToday's Date: {{ $today }}\nType of question: {{ $('Sort the question').item.json.category }}\nSearch the list “Best list for this question” first.\n\n[GUEST'S BOOKINGS FROM WIDEBED PMS]\n{{ $('Their bookings').item.json.bookings.length ? $('Their bookings').item.json.bookings.map(b => b.bookingNo + ': ' + b.unitCode + ' at ' + b.propertyName + ', ' + b.arrival + ' to ' + b.departure + ' (' + b.status + ')').join('\\n') : 'No booking found for this phone number.' }}\nOnly talk about a booking after the guest gives its booking number and it is in this list.\n\n[CHAT BOX]\nWrite **double stars** around the most important facts (times, dates, prices, unit numbers, what the guest must do), at most 3 per reply.\nWhen you need details from the guest, ask in one short sentence and end your reply with a form, one box per detail, for example:\n[[ask: Booking number; Check-in date (date); Number of guests (number); Room type (choice: Studio/1 Bedroom/2 Bedroom); Phone (phone); Anything else (long, optional)]]\nBox types: date, time, number, email, phone, long, choice: A/B/C. Add optional for boxes the guest may leave empty. Ask only for what you need; never ask again for name, phone or email (you already have them).\n\n" + OWNER_LEAD_INSTRUCTIONS,
+          instructions: "{{ $json['System Prompt:'] }}\n\n[SYSTEM DATA]\nGuest name: {{ $('Chat message').item.json.body.profile.name }}\nGuest phone: {{ $('Chat message').item.json.body.profile.phone }}\nGuest email: {{ $('Chat message').item.json.body.profile.email }}\nToday's Date: {{ $today }}\nType of question: {{ $('Sort the question').item.json.category }}\nSearch the list “Best list for this question” first.\n\n[GUEST'S BOOKINGS FROM WIDEBED PMS]\n{{ ($('Their bookings').item.json.bookings || []).length ? $('Their bookings').item.json.bookings.map(b => b.bookingNo + ': ' + b.unitCode + ' at ' + b.propertyName + ', ' + b.arrival + ' to ' + b.departure + ' (' + b.status + ')').join('\\n') : 'No booking found for this phone number.' }}\nOnly talk about a booking after the guest gives its booking number and it is in this list.\n\n[CHAT BOX]\nWrite **double stars** around the most important facts (times, dates, prices, unit numbers, what the guest must do), at most 3 per reply.\nWhen you need details from the guest, ask in one short sentence and end your reply with a form, one box per detail, for example:\n[[ask: Booking number; Check-in date (date); Number of guests (number); Room type (choice: Studio/1 Bedroom/2 Bedroom); Phone (phone); Anything else (long, optional)]]\nBox types: date, time, number, email, phone, long, choice: A/B/C. Add optional for boxes the guest may leave empty. Ask only for what you need; never ask again for name, phone or email (you already have them).\n\n" + OWNER_LEAD_INSTRUCTIONS,
           conversationId: "{{ $('Chat message').item.json.body.sessionId }}",
           memoryMessages: 40,
           googleConnection: '',
@@ -761,6 +763,229 @@ export const BUILT_IN_TEMPLATES: WorkflowTemplate[] = [
         subject: '{{ $json.count }} offline payment(s) to check',
         format: 'text',
         body: 'Hi Finance,\n\nThese offline payments are still Unknown or Pending (oldest first):\n\n{{ $json.list }}\n\nPlease check them in the PMS (Offline Payments).',
+      }, true),
+    ),
+  }),
+  /*
+   * Phase 4, Milestone 2 — PMS-backed operational workflows (pre-arrival guest reminder,
+   * missing check-in instructions, daily operations report). "Overdue maintenance alerts" is
+   * already covered above by tpl_pms_stale_issues, so it is not duplicated here.
+   *
+   * Every field name used below (unitCode, propertyName, arrival, departure, status, tenantId,
+   * issues.unit, issues.tags, issues.title — and tenants/*\/private's kind/phoneKey/email/name/phone)
+   * is one already read or written elsewhere in this file or in apps/api/src/assistant/skills.ts,
+   * never invented for these templates (PMS-03).
+   */
+  builtIn({
+    templateId: 'tpl_pms_guest_prearrival_reminder',
+    name: 'PMS: pre-arrival guest reminder (WhatsApp/SMS)',
+    description: 'Every morning, finds bookings arriving tomorrow, looks up the guest’s phone number in Widebed PMS, and sends them a WhatsApp/SMS reminder through GoHighLevel.',
+    category: 'Widebed PMS',
+    needs: [
+      PMS_NEED.replace('the collection used here', 'offlineBookings and tenants/*/private'),
+      'A GoHighLevel private integration token, saved on the Credentials page as an “API key / token” for services.leadconnectorhq.com (Contacts and Conversations allowed).',
+    ],
+    setup: [
+      PMS_CONNECT,
+      'On “Send WhatsApp reminder”: choose the GoHighLevel key and replace YOUR_LOCATION_ID with your real GoHighLevel location ID (Settings → Business Profile).',
+      'This assumes the PMS guest record (tenants/{tenantId}/private) has “name” and “phone” fields — if yours are named differently, change them in “Look up the guest” (the field to add the lookup as) and in “Send WhatsApp reminder”.',
+      'Runs once per booking: it only matches the one day arrival is exactly tomorrow, so a guest is never reminded twice by this workflow.',
+      GO,
+    ],
+    definition: chain(
+      n('s1', 'trigger.schedule', 'Every day, 10:00 AM', { mode: 'daily', time: '10:00', timezone: 'Asia/Kuala_Lumpur' }),
+      pmsRead('s2', 'Bookings arriving tomorrow', 'offlineBookings', [{ field: 'arrival', op: '==', value: '{{ $today.tomorrow }}' }]),
+      n('s3', 'logic.filter', 'Not cancelled', { conditions: [{ left: '{{ $json.status }}', operator: 'notEquals', right: 'cancelled' }], combine: 'and' }),
+      n('s4', 'data.firebaseRead', 'Look up the guest', { mode: 'query', collection: 'tenants/{{$json.tenantId}}/private', where: [{ field: 'kind', op: '==', value: 'tenant' }], limit: 1, saveAs: 'guest' }, true),
+      n('s5', 'logic.filter', 'Has a phone number on file', { conditions: [{ left: '{{ $json.guest && $json.guest.phone }}', operator: 'isNotEmpty', right: '' }], combine: 'and' }),
+      n('s6', 'comm.ghlMessage', 'Send WhatsApp reminder', {
+        channel: 'WhatsApp',
+        to: 'phone',
+        phone: '{{ $json.guest.phone }}',
+        name: '{{ $json.guest.name }}',
+        locationId: 'YOUR_LOCATION_ID',
+        message: 'Hi {{ $json.guest.name }}, this is a reminder from Widebed that your check-in at {{ $json.propertyName }} (unit {{ $json.unitCode }}) is tomorrow, {{ $json.arrival }}. We look forward to hosting you!',
+        keepItem: false,
+      }, true),
+    ),
+  }),
+  builtIn({
+    templateId: 'tpl_pms_missing_checkin_instructions',
+    name: 'PMS: arrivals missing check-in instructions',
+    description: 'Every morning, finds bookings arriving within 2 days that have no “checkin” issue logged for their unit yet, and emails the list to Operations.',
+    category: 'Widebed PMS',
+    needs: [PMS_NEED.replace('the collection used here', 'offlineBookings and issues'), GOOGLE],
+    setup: [
+      PMS_CONNECT,
+      'This assumes Operations tags an issue “checkin” once check-in instructions are sent for a unit — the same convention the “Find Missing Check-in Instructions” AI Skill uses. Ask Operations to adopt it if this list looks wrong.',
+      'Change the “To” address.',
+      GO,
+    ],
+    definition: {
+      schemaVersion: 1,
+      nodes: [
+        n('s1', 'trigger.schedule', 'Every day, 8:00 AM', { mode: 'daily', time: '08:00', timezone: 'Asia/Kuala_Lumpur' }),
+        { ...n('s2', 'data.firebaseRead', 'Arrivals in the next 2 days', { mode: 'query', collection: 'offlineBookings', where: [{ field: 'arrival', op: '>=', value: '{{ $today.date }}' }], orderBy: 'arrival', direction: 'asc', limit: 200 }, true), position: { x: 320, y: -80 } },
+        { ...n('s3', 'logic.filter', 'Not cancelled, within 2 days', { conditions: [{ left: '{{ $json.status }}', operator: 'notEquals', right: 'cancelled' }, { left: '{{ $json.arrival }}', operator: 'withinNextDays', right: 2 }], combine: 'and' }), position: { x: 640, y: -80 } },
+        { ...pmsRead('s4', 'Issues tagged “checkin”', 'issues', [{ field: 'tags', op: 'array-contains', value: 'checkin' }], 500), position: { x: 320, y: 80 } },
+        { ...n('s5', 'logic.merge', 'Match by unit', { mode: 'matchFields', fields: [{ key: 'unitCode', value: 'unit' }], join: 'left' }), position: { x: 960, y: 0 } },
+        { ...n('s6', 'logic.filter', 'No matching issue', { conditions: [{ left: '{{ $json.tags }}', operator: 'isEmpty', right: '' }], combine: 'and' }), position: { x: 1280, y: 0 } },
+        { ...n('s7', 'logic.combine', 'One list', { line: '• {{ $json.unitCode }} · {{ $json.propertyName }} · arrives {{ $json.arrival }}', saveAs: 'list', sortBy: 'arrival' }), position: { x: 1600, y: 0 } },
+        { ...n('s8', 'comm.gmailSend', 'Remind Operations', {
+          to: 'operations@widebed.com',
+          subject: '{{ $json.count }} arrival(s) with no check-in instructions logged yet',
+          format: 'text',
+          body: 'Hi Operations,\n\nThese units have guests arriving within 2 days, with no issue tagged “checkin” logged yet:\n\n{{ $json.list }}\n\nPlease send check-in instructions and tag the issue “checkin” once sent.',
+        }, true), position: { x: 1920, y: 0 } },
+      ],
+      connections: [
+        { id: 'c1', source: 's1', sourceHandle: 'main', target: 's2', targetHandle: 'main' },
+        { id: 'c2', source: 's1', sourceHandle: 'main', target: 's4', targetHandle: 'main' },
+        { id: 'c3', source: 's2', sourceHandle: 'main', target: 's3', targetHandle: 'main' },
+        { id: 'c4', source: 's3', sourceHandle: 'main', target: 's5', targetHandle: 'a' },
+        { id: 'c5', source: 's4', sourceHandle: 'main', target: 's5', targetHandle: 'b' },
+        { id: 'c6', source: 's5', sourceHandle: 'main', target: 's6', targetHandle: 'main' },
+        { id: 'c7', source: 's6', sourceHandle: 'main', target: 's7', targetHandle: 'main' },
+        { id: 'c8', source: 's7', sourceHandle: 'main', target: 's8', targetHandle: 'main' },
+      ],
+      settings: {},
+    },
+  }),
+  builtIn({
+    templateId: 'tpl_pms_daily_ops_report',
+    name: 'PMS: daily operations report',
+    description: 'Every morning, emails Operations one digest: every open issue, every arrival today and every departure today.',
+    category: 'Widebed PMS',
+    needs: [PMS_NEED.replace('the collection used here', 'issues and offlineBookings'), GOOGLE],
+    setup: [PMS_CONNECT, 'Change the “To” address.', 'If nothing is open and nobody arrives or leaves today, no email is sent.', GO],
+    definition: {
+      schemaVersion: 1,
+      nodes: [
+        n('s1', 'trigger.schedule', 'Every day, 7:00 AM', { mode: 'daily', time: '07:00', timezone: 'Asia/Kuala_Lumpur' }),
+        { ...pmsRead('s2', 'Open issues', 'issues', [{ field: 'status', op: '==', value: 'open' }], 300), position: { x: 320, y: -160 } },
+        { ...n('s3', 'data.editFields', 'Label: issue', { fields: [{ key: 'kind', value: 'issue' }, { key: 'label', value: '{{ "🔧 " + ($json.unit || "?") + " – " + ($json.title || "(no title)") }}' }], keepOthers: true, rename: [], remove: '' }), position: { x: 640, y: -160 } },
+        { ...pmsRead('s4', 'Arrivals today', 'offlineBookings', [{ field: 'arrival', op: '==', value: '{{ $today.date }}' }], 200), position: { x: 320, y: 0 } },
+        { ...n('s5', 'data.editFields', 'Label: arrival', { fields: [{ key: 'kind', value: 'arrival' }, { key: 'label', value: '{{ "🛎 arrival: " + $json.unitCode + " · " + $json.propertyName }}' }], keepOthers: true, rename: [], remove: '' }), position: { x: 640, y: 0 } },
+        { ...pmsRead('s6', 'Departures today', 'offlineBookings', [{ field: 'departure', op: '==', value: '{{ $today.date }}' }], 200), position: { x: 320, y: 160 } },
+        { ...n('s7', 'data.editFields', 'Label: departure', { fields: [{ key: 'kind', value: 'departure' }, { key: 'label', value: '{{ "🚪 departure: " + $json.unitCode + " · " + $json.propertyName }}' }], keepOthers: true, rename: [], remove: '' }), position: { x: 640, y: 160 } },
+        { ...n('s8', 'logic.merge', 'Issues + arrivals', { mode: 'append', fields: [], join: 'left' }), position: { x: 960, y: -80 } },
+        { ...n('s9', 'logic.merge', 'All three', { mode: 'append', fields: [], join: 'left' }), position: { x: 1280, y: 0 } },
+        { ...n('s10', 'logic.combine', 'One digest', { line: '{{ $json.label }}', saveAs: 'list', sortBy: 'kind' }), position: { x: 1600, y: 0 } },
+        { ...n('s11', 'comm.gmailSend', 'Email Operations', {
+          to: 'operations@widebed.com',
+          subject: 'Daily operations report — {{ $today.display }}',
+          format: 'text',
+          body: 'Good morning,\n\n{{ $json.count }} item(s) today:\n\n{{ $json.list }}\n\nSent automatically from Widebed PMS data.',
+        }, true), position: { x: 1920, y: 0 } },
+      ],
+      connections: [
+        { id: 'c1', source: 's1', sourceHandle: 'main', target: 's2', targetHandle: 'main' },
+        { id: 'c2', source: 's1', sourceHandle: 'main', target: 's4', targetHandle: 'main' },
+        { id: 'c3', source: 's1', sourceHandle: 'main', target: 's6', targetHandle: 'main' },
+        { id: 'c4', source: 's2', sourceHandle: 'main', target: 's3', targetHandle: 'main' },
+        { id: 'c5', source: 's4', sourceHandle: 'main', target: 's5', targetHandle: 'main' },
+        { id: 'c6', source: 's6', sourceHandle: 'main', target: 's7', targetHandle: 'main' },
+        { id: 'c7', source: 's3', sourceHandle: 'main', target: 's8', targetHandle: 'a' },
+        { id: 'c8', source: 's5', sourceHandle: 'main', target: 's8', targetHandle: 'b' },
+        { id: 'c9', source: 's8', sourceHandle: 'main', target: 's9', targetHandle: 'a' },
+        { id: 'c10', source: 's7', sourceHandle: 'main', target: 's9', targetHandle: 'b' },
+        { id: 'c11', source: 's9', sourceHandle: 'main', target: 's10', targetHandle: 'main' },
+        { id: 'c12', source: 's10', sourceHandle: 'main', target: 's11', targetHandle: 'main' },
+      ],
+      settings: {},
+    },
+  }),
+  /*
+   * Phase 4, Milestone 4 — booking event pipeline. "Cancellation handling" is the event-triggered
+   * template below; "check-out notification" and "housekeeping notification" are the two
+   * schedule-based templates (the same proven departure==$today.date pattern as
+   * tpl_pms_daily_ops_report, not a TMS "task" — no TMS integration exists in this codebase, so
+   * nothing here assumes one). The cancellation template listens for the canonical
+   * `booking.cancelled` event (apps/api/src/lib/booking-events.ts) — it only fires once the PMS
+   * is configured to POST to /api/events/booking.cancelled with an event-source key; that
+   * integration itself is not built (no real PMS webhook exists to build it against — see the
+   * final report's deferred-dependencies section).
+   */
+  builtIn({
+    templateId: 'tpl_pms_checkout_guest_thankyou',
+    name: 'PMS: check-out thank-you message (WhatsApp/SMS)',
+    description: 'Every morning, finds bookings departing today, looks up the guest’s phone number in Widebed PMS, and sends a thank-you / check-out reminder through GoHighLevel.',
+    category: 'Widebed PMS',
+    needs: [
+      PMS_NEED.replace('the collection used here', 'offlineBookings and tenants/*/private'),
+      'A GoHighLevel private integration token, saved on the Credentials page as an “API key / token” for services.leadconnectorhq.com (Contacts and Conversations allowed).',
+    ],
+    setup: [
+      PMS_CONNECT,
+      'On “Send check-out message”: choose the GoHighLevel key and replace YOUR_LOCATION_ID with your real GoHighLevel location ID (Settings → Business Profile).',
+      'Runs once per booking: it only matches the one day departure is exactly today.',
+      GO,
+    ],
+    definition: chain(
+      n('s1', 'trigger.schedule', 'Every day, 9:00 AM', { mode: 'daily', time: '09:00', timezone: 'Asia/Kuala_Lumpur' }),
+      pmsRead('s2', 'Bookings departing today', 'offlineBookings', [{ field: 'departure', op: '==', value: '{{ $today.date }}' }]),
+      n('s3', 'logic.filter', 'Not cancelled', { conditions: [{ left: '{{ $json.status }}', operator: 'notEquals', right: 'cancelled' }], combine: 'and' }),
+      n('s4', 'data.firebaseRead', 'Look up the guest', { mode: 'query', collection: 'tenants/{{$json.tenantId}}/private', where: [{ field: 'kind', op: '==', value: 'tenant' }], limit: 1, saveAs: 'guest' }, true),
+      n('s5', 'logic.filter', 'Has a phone number on file', { conditions: [{ left: '{{ $json.guest && $json.guest.phone }}', operator: 'isNotEmpty', right: '' }], combine: 'and' }),
+      n('s6', 'comm.ghlMessage', 'Send check-out message', {
+        channel: 'WhatsApp',
+        to: 'phone',
+        phone: '{{ $json.guest.phone }}',
+        name: '{{ $json.guest.name }}',
+        locationId: 'YOUR_LOCATION_ID',
+        message: 'Hi {{ $json.guest.name }}, thank you for staying at {{ $json.propertyName }} (unit {{ $json.unitCode }})! We hope you enjoyed your stay. Safe travels!',
+        category: 'transactional',
+        keepItem: false,
+      }, true),
+    ),
+  }),
+  builtIn({
+    templateId: 'tpl_pms_housekeeping_checkout_notice',
+    name: 'PMS: housekeeping check-out notice',
+    description: 'Every morning, emails Operations the units departing today, so housekeeping knows which units need turning over.',
+    category: 'Widebed PMS',
+    needs: [PMS_NEED.replace('the collection used here', 'offlineBookings'), GOOGLE],
+    setup: [PMS_CONNECT, 'Change the “To” address to your housekeeping team if different from Operations.', 'If nobody departs today, no email is sent.', GO],
+    definition: chain(
+      n('s1', 'trigger.schedule', 'Every day, 8:30 AM', { mode: 'daily', time: '08:30', timezone: 'Asia/Kuala_Lumpur' }),
+      pmsRead('s2', 'Bookings departing today', 'offlineBookings', [{ field: 'departure', op: '==', value: '{{ $today.date }}' }]),
+      n('s3', 'logic.filter', 'Not cancelled', { conditions: [{ left: '{{ $json.status }}', operator: 'notEquals', right: 'cancelled' }], combine: 'and' }),
+      n('s4', 'logic.combine', 'List the units', { line: '{{ $json.unitCode }} · {{ $json.propertyName }} (booking {{ $json.bookingNo }})', saveAs: 'list', sortBy: 'unitCode' }),
+      n('s5', 'comm.gmailSend', 'Email Operations', {
+        to: 'operations@widebed.com',
+        subject: '{{ $json.count }} unit(s) need housekeeping today — {{ $today.display }}',
+        format: 'text',
+        body: 'Hi team,\n\nThese units are checking out today and will need turning over:\n\n{{ $json.list }}\n\nSent automatically from Widebed PMS data.',
+      }, true),
+    ),
+  }),
+  builtIn({
+    templateId: 'tpl_booking_cancelled_notify',
+    name: 'PMS: booking cancelled — notify Operations',
+    description: 'When the PMS reports a booking was cancelled, emails Operations with the booking details.',
+    category: 'Widebed PMS',
+    needs: [
+      GOOGLE,
+      'The PMS (or whatever system cancels bookings) must be set up to call POST /api/events/booking.cancelled with an Event Source key (Credentials → “Event source” — see the Events doc). This is a separate integration step from connecting the PMS’s Firestore read access used by the other PMS templates, and is not built yet — ask your developer.',
+    ],
+    setup: [
+      'Create (or reuse) an Event Source key on the Credentials page and give it to whoever configures the PMS’s outgoing webhooks.',
+      'Change the “To” address if different from Operations.',
+      'The booking fields below (bookingNo, unitCode, propertyName, reason) are only shown if the PMS actually sends them — this event’s payload has no required fields yet (see apps/api/src/lib/booking-events.ts), so missing ones show as “(not given)”.',
+      GO,
+    ],
+    definition: chain(
+      n('s1', 'trigger.event', 'Booking cancelled', { eventName: 'booking.cancelled' }),
+      n('s2', 'comm.gmailSend', 'Email Operations', {
+        to: 'operations@widebed.com',
+        subject: 'Booking cancelled: {{ $json.data.bookingNo || "(not given)" }}',
+        format: 'text',
+        body:
+          'A booking was cancelled:\n\n' +
+          'Booking: {{ $json.data.bookingNo || "(not given)" }}\n' +
+          'Unit: {{ $json.data.unitCode || "(not given)" }} · {{ $json.data.propertyName || "(not given)" }}\n' +
+          'Reason: {{ $json.data.reason || "(not given)" }}\n' +
+          'Reported by: {{ $json.source }} at {{ $json.receivedAt }}',
       }, true),
     ),
   }),

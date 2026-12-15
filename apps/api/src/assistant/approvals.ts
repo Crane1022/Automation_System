@@ -23,9 +23,10 @@ export const hashAction = (tool: string, input: unknown) => crypto.createHash('s
 
 /** What happens after a decision: the chat or task carries on (with approved = false it is told “no”). */
 export type DecisionHandler = (a: AgentApproval, approved: boolean) => Promise<void>;
+type ApprovalSource = AgentApproval['source'];
 
 export interface NewApproval {
-  source: 'chat' | 'task';
+  source: ApprovalSource;
   chatId?: string | null;
   taskId?: string | null;
   agent: AiAgent;
@@ -52,7 +53,7 @@ export interface NewApproval {
  * - Permissions are checked again when the chat/task carries on and the tool runs.
  */
 export class ApprovalService {
-  private handlers: Partial<Record<'chat' | 'task', DecisionHandler>> = {};
+  private handlers: Partial<Record<ApprovalSource, DecisionHandler>> = {};
 
   constructor(
     private d: {
@@ -63,7 +64,7 @@ export class ApprovalService {
     },
   ) {}
 
-  onDecision(source: 'chat' | 'task', fn: DecisionHandler) {
+  onDecision(source: ApprovalSource, fn: DecisionHandler) {
     this.handlers[source] = fn;
   }
 
@@ -157,7 +158,7 @@ export class ApprovalService {
   private async announce(a: AgentApproval) {
     const agent = await this.d.repos.agents.get(a.agentId);
     const admins = a.level >= 4 ? (await this.d.repos.users.list(1000)).filter((u) => u.status === 'active' && hasPermission(u as AppUser, 'agent.manage')).map((u) => u.uid) : [];
-    const who = [...(a.source === 'task' ? [a.requestedFor] : []), ...(agent?.approverIds ?? []), ...admins].filter((uid) => !(a.source === 'chat' && uid === a.requestedFor));
+    const who = [...(a.source === 'task' ? [a.requestedFor] : []), ...(agent?.approverIds ?? []), ...admins].filter((uid) => !((a.source === 'chat' || a.source === 'group') && uid === a.requestedFor));
     await this.d.notifications.notify(who, {
       kind: 'approval.needed',
       title: `${a.agentName} needs approval${a.level >= 4 ? ' (critical)' : ''}`,
@@ -252,7 +253,12 @@ export class ApprovalService {
         kind: 'approval.decided',
         title: `${d.approve ? 'Approved' : 'Not approved'}: ${decided.toolLabel}`,
         body: `${decided.agentName} · decided by ${user.name}${decided.note ? ` — “${decided.note}”` : ''}`,
-        link: decided.source === 'task' && decided.taskId ? `/ai-tasks?task=${decided.taskId}` : `/ai-approvals?id=${id}`,
+        link:
+          decided.source === 'task' && decided.taskId
+            ? `/ai-tasks?task=${decided.taskId}`
+            : decided.source === 'group' && decided.chatId
+              ? `/ai-group/${decided.chatId}`
+              : `/ai-approvals?id=${id}`,
         agentId: decided.agentId,
       });
     }
@@ -289,8 +295,9 @@ export class ApprovalService {
       throw conflict('Someone already decided this request');
     }
     await this.d.repos.approvals.create(next);
-    // The waiting chat/task now waits for the edited request.
-    if (a.source === 'chat' && a.chatId) {
+    // The waiting chat/group chat/task now waits for the edited request (both chat kinds keep the
+    // same pendingJson field names — tool/input/messageId/approvalId — so one update covers both).
+    if ((a.source === 'chat' || a.source === 'group') && a.chatId) {
       const chat = await this.d.repos.assistant.getChat(a.chatId);
       if (chat?.pendingJson) {
         const p = JSON.parse(chat.pendingJson);

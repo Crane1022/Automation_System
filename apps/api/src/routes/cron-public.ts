@@ -57,7 +57,7 @@ export function cronRouter(ctx: AppContext) {
     res.json({ ok: result.errors.length === 0, stillRunning: stillRunning.length, ...result });
   });
 
-  const limit = rateLimit({ windowMs: 60_000, max: 30, key: (req) => `cron:${req.ip}` });
+  const limit = rateLimit({ windowMs: 60_000, max: 30, key: (req) => `cron:${req.ip}`, redis: ctx.rateLimitRedis });
   r.get('/run-schedules', limit, handler);
   r.post('/run-schedules', limit, handler);
   return r;

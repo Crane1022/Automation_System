@@ -13,13 +13,14 @@ import type { RunSummaryStep } from '@widebed/shared';
 import type { RunResult } from '@widebed/engine';
 import { readFileContent } from './text-extract.js';
 import { createHash } from 'node:crypto';
-import type { AgentRunRequest, AgentRunResult, ChatMemoryAccess, FirestoreAccess, NodeRegistry, NodeServices, SafeHttpClient } from '@widebed/nodes';
+import type { AgentRunRequest, AgentRunResult, ChatMemoryAccess, FirestoreAccess, MessagingComplianceServices, NodeRegistry, NodeServices, SafeHttpClient } from '@widebed/nodes';
 import { NodeError } from '@widebed/nodes';
 import { runWorkflow, validateWorkflow, WorkflowValidationError } from '@widebed/engine';
 import type { Repositories, StoredExecution } from '../repositories/types.js';
 import type { EventBus } from './event-bus.js';
 import type { ExecutionQueue } from './queue.js';
 import type { CredentialService } from './credential-service.js';
+import type { AuditFn } from './audit.js';
 import { deterministicId, newId, nowIso } from '../lib/ids.js';
 import { conflict, HttpError, notFound, unprocessable } from '../lib/http-error.js';
 
@@ -53,6 +54,8 @@ export interface ExecutionServiceDeps {
   queue: ExecutionQueue;
   http: SafeHttpClient;
   credentials: CredentialService | null;
+  /** Guest-messaging opt-out enforcement and communication audit (Milestone 3.3/3.4). */
+  comms?: MessagingComplianceServices;
   runCode: NodeServices['runCode'];
   timeoutMs: number;
   waitMaxMs: number;
@@ -62,6 +65,8 @@ export interface ExecutionServiceDeps {
   maxPayloadBytes?: number;
   /** For links in “When a workflow fails” items. */
   publicBaseUrl?: string;
+  /** AUDIT-02: records a schedule-triggered run (both the in-process timer and /cron/run-schedules go through fireSchedule()). */
+  audit?: AuditFn;
 }
 
 /**
@@ -199,7 +204,7 @@ export class ExecutionService {
     const version = await this.deps.repos.versions.get(wf.publishedVersionId);
     const node = version?.nodes.find((n) => n.id === nodeId && n.type === 'trigger.schedule');
     if (!node) return null;
-    return this.start({
+    const result = await this.start({
       workflow: wf,
       mode: 'published',
       triggerType: 'schedule',
@@ -208,6 +213,13 @@ export class ExecutionService {
       initiatedBy: null,
       idempotencyKey: occurrenceKey,
     });
+    // Only a genuinely new execution is recorded — a second tick for the same occurrence
+    // (two overlapping timers, a retried /cron/run-schedules call) is deduplicated above and
+    // must not create a second audit entry for work that never actually ran again.
+    if (!result.deduplicated) {
+      await this.deps.audit?.({ actorId: null, action: 'schedule.triggered', resourceType: 'execution', resourceId: result.executionId, metadata: { workflowId, nodeId, scheduledFor } });
+    }
+    return result;
   }
 
   /* ------------------------------------------------------------------ cancel / retry */
@@ -257,13 +269,27 @@ export class ExecutionService {
     return n;
   }
 
-  async retry(executionId: string, actorId: string): Promise<{ executionId: string }> {
-    const { repos } = this.deps;
+  async retry(executionId: string, actorId: string, confirmDuplicateSideEffects = false): Promise<{ executionId: string }> {
+    const { repos, registry } = this.deps;
     const exec = await repos.executions.get(executionId);
     if (!exec) throw notFound('Execution not found');
     if (exec.status !== 'failed' && exec.status !== 'cancelled') throw conflict('Only failed or cancelled executions can be retried');
     if (exec.isTestRun) throw conflict('Test runs cannot be retried. Run the workflow again from the editor.');
     if (!exec.triggerItems) throw conflict('This execution cannot be retried safely (trigger data was not kept)');
+    // Retry replays the whole workflow from its trigger — unlike Resume, it does NOT skip steps
+    // that already succeeded. A step that already sent a message or wrote to another system
+    // (category "communication", not retryable — see NodeDescriptor.retryable's own doc: "idempotent
+    // or read-only operations") would run again and repeat that real-world effect. Refuse by default;
+    // the caller must either use Resume (when available — it correctly skips finished steps) or pass
+    // confirmDuplicateSideEffects to proceed anyway with full awareness.
+    if (!confirmDuplicateSideEffects) {
+      const steps = await repos.executions.listSteps(executionId);
+      const repeated = steps.find((s) => s.status === 'success' && sideEffecting(registry, s.nodeType));
+      if (repeated) {
+        const what = `“${repeated.nodeName}” already ran successfully (e.g. sent a message or wrote to another system) — retrying from the start would do it again.`;
+        throw new HttpError(409, exec.resumeJson ? `${what} Use “Run again from where it stopped” instead.` : what, { code: 'DUPLICATE_SIDE_EFFECT', resumable: !!exec.resumeJson });
+      }
+    }
     const wf = await repos.workflows.get(exec.workflowId);
     if (!wf) throw notFound('Workflow no longer exists');
     // Pin the retry to the exact version that failed, not the newest one.
@@ -556,7 +582,7 @@ export class ExecutionService {
 
   private servicesFor(exec: StoredExecution): NodeServices {
     const self = this;
-    const { credentials, http, runCode, waitMaxMs } = this.deps;
+    const { credentials, http, runCode, waitMaxMs, comms } = this.deps;
     const dept = exec.department;
     const runner = this.agentRunner;
     const safe = exec.safeTest ?? null;
@@ -579,6 +605,7 @@ export class ExecutionService {
       agent: runner ? (req) => runner(exec, safe ? { ...req, allowActions: false } : req) : undefined,
       http: safe ? safeTestHttp(http) : http,
       safeTest: safe ?? undefined,
+      comms,
       runCode,
       runWorkflow: (workflowId, items, signal) => self.runChildWorkflow(exec, workflowId, items, signal),
       readFile: async (file, want) => readFileContent({ ...file, data: Buffer.from(file.data) }, want),
@@ -817,6 +844,15 @@ export function safeTestFirestore(access: FirestoreAccess): FirestoreAccess {
     // Only look at the counter: the number is not used up.
     ...(access.nextNumber ? { nextNumber: (p: string, f: string, start: number) => access.nextNumber!(p, f, start, { peek: true }) } : {}),
   };
+}
+
+/** A step that sends/writes to another system and is not idempotent (e.g. comm.ghlMessage, comm.gmailSend,
+ * comm.sheetsCreateRow) — repeating it on a blind Retry would repeat that real-world effect. Pure/internal
+ * steps (logic, triggers, transforms) are "not retryable" for a different reason (no benefit to retrying
+ * them, not unsafe to repeat) and are correctly excluded by also requiring category "communication". */
+function sideEffecting(registry: NodeRegistry, nodeType: string): boolean {
+  const d = registry.get(nodeType)?.descriptor;
+  return !!d && d.category === 'communication' && !d.retryable;
 }
 
 function pickTrigger(def: WorkflowDefinition, registry: NodeRegistry, triggerType: TriggerType): string | undefined {

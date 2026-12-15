@@ -51,6 +51,8 @@ export interface AgentRunResult {
   answer: string;
   steps: string[];
   files: { fileId: string; name: string; size: number }[];
+  /** WF-01: actions the agent wanted to do but had no one to ask (an automatic run always refuses rather than asking) — empty when nothing was refused. */
+  refused?: { tool: string; label: string }[];
 }
 
 /** A file the platform keeps for a while (e.g. a photo sent to a webhook, or a picture made by AI). */
@@ -121,6 +123,24 @@ export interface SafeTestMode {
   dryRun?: boolean;
 }
 
+/**
+ * Guest-messaging compliance (Milestone 3.3/3.4): checked before every guest message a workflow
+ * node or an AI Skill sends, and logged after, so opt-outs and the communication history are
+ * enforced and recorded in exactly one place regardless of which one sent the message.
+ */
+export interface MessagingComplianceServices {
+  /** `recipient` is a raw phone/contact id; the platform normalizes it before matching opt-outs. */
+  checkConsent(recipient: string, channel: string, category: 'transactional' | 'marketing'): Promise<{ allowed: boolean; reason?: string }>;
+  logCommunication(entry: {
+    recipient: string;
+    channel: string;
+    category: 'transactional' | 'marketing';
+    status: 'sent' | 'failed' | 'blocked_optout';
+    messageId?: string | null;
+    source: { kind: 'node' | 'skill'; name: string };
+  }): Promise<void>;
+}
+
 export interface NodeServices {
   http: SafeHttpClient;
   /**
@@ -160,6 +180,8 @@ export interface NodeServices {
   readFile?: (file: { name: string; mimeType: string; data: Uint8Array }, want: FileWant) => Promise<FileContent>;
   /** Pauses the run (status "waiting") for up to the platform's maximum wait. */
   wait?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /** Guest-messaging opt-out enforcement and communication audit (Milestone 3.3/3.4). */
+  comms?: MessagingComplianceServices;
 }
 
 export interface FileWant {

@@ -7,7 +7,7 @@ import type { Execution, ExecutionStep } from '@widebed/shared';
 import { TERMINAL_STATUSES, explainError } from '@widebed/shared';
 import { runResult, runSentence, startedBy } from '@/lib/run-words';
 import { friendlyTime } from '@/lib/when';
-import { api, streamEvents } from '@/lib/api';
+import { api, ApiError, streamEvents } from '@/lib/api';
 import { toast, toastError } from '@/lib/toast';
 import { formatDate, formatDuration, triggerLabels } from '@/lib/format';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
@@ -73,12 +73,18 @@ async function load() {
   }
 }
 
-async function retry() {
+async function retry(confirmDuplicateSideEffects = false) {
   try {
-    const res = await api<{ executionId: string }>(`/executions/${exec.value!.executionId}/retry`, { method: 'POST' });
+    const res = await api<{ executionId: string }>(`/executions/${exec.value!.executionId}/retry`, { method: 'POST', body: { confirmDuplicateSideEffects } });
     toast('Retry started', 'success');
     router.push(`/executions/${res.executionId}`);
   } catch (err) {
+    // The server refused because an earlier step already sent a message / wrote elsewhere, and
+    // running from the start would repeat it — ask once, in plain words, before doing it anyway.
+    if (err instanceof ApiError && err.status === 409 && (err.details as { code?: string } | undefined)?.code === 'DUPLICATE_SIDE_EFFECT') {
+      if (confirm(`${err.message}\n\nRun again from the start anyway?`)) return retry(true);
+      return;
+    }
     toastError(err);
   }
 }
@@ -132,7 +138,7 @@ onBeforeUnmount(() => stop?.());
           <RouterLink :to="`/workflows/${exec.workflowId}/edit`" class="btn-secondary"><Pencil class="size-4" />Open workflow</RouterLink>
           <button v-if="live" class="btn-secondary" @click="cancel"><Square class="size-4" />Cancel</button>
           <button v-if="['failed', 'cancelled'].includes(exec.status) && !exec.isTestRun && exec.resumable" class="btn-primary" title="Steps that finished are not repeated" @click="resume"><SkipForward class="size-4" />Run again from where it stopped</button>
-          <button v-if="['failed', 'cancelled'].includes(exec.status) && !exec.isTestRun" :class="exec.resumable ? 'btn-secondary' : 'btn-primary'" title="Runs every step again, from the start" @click="retry"><RotateCw class="size-4" />Run again from the start</button>
+          <button v-if="['failed', 'cancelled'].includes(exec.status) && !exec.isTestRun" :class="exec.resumable ? 'btn-secondary' : 'btn-primary'" title="Runs every step again, from the start" @click="retry()"><RotateCw class="size-4" />Run again from the start</button>
         </div>
       </PageHeader>
 

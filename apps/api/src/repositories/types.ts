@@ -373,6 +373,51 @@ export interface AuditRepo {
   list(limit: number, cursor?: string): Promise<Page<AuditLog>>;
 }
 
+/**
+ * Guest messaging opt-out (Milestone 3.3). Keyed by `${normalisedPhone}|${channel}` so a guest
+ * can opt out of one channel (e.g. WhatsApp) without affecting another (e.g. SMS).
+ */
+export interface CommsConsent {
+  key: string;
+  phone: string;
+  channel: string;
+  /** 'all': no guest message of either category is sent. 'marketing': operational messages still go through. */
+  scope: 'all' | 'marketing';
+  source: string;
+  updatedAt: string;
+  updatedBy: string | null;
+}
+
+export interface CommsConsentRepo {
+  get(key: string): Promise<CommsConsent | null>;
+  set(c: CommsConsent): Promise<void>;
+  /** The guest opts back in (no row = allowed, by `get`'s own null-means-allowed default). */
+  delete(key: string): Promise<void>;
+  /** Everyone with any opt-out on file. */
+  list(limit: number): Promise<CommsConsent[]>;
+}
+
+/** One attempt to message a guest (Milestone 3.4) — never the message body, only that it was sent and how it went. */
+export interface CommsLogEntry {
+  logId: string;
+  phone: string;
+  channel: string;
+  category: 'transactional' | 'marketing';
+  status: 'sent' | 'failed' | 'blocked_optout';
+  messageId: string | null;
+  sourceKind: 'node' | 'skill';
+  sourceName: string;
+  createdAt: string;
+}
+
+export interface CommsLogRepo {
+  add(entry: CommsLogEntry): Promise<void>;
+  /** Newest first, for one guest. */
+  listForPhone(phone: string, limit: number): Promise<CommsLogEntry[]>;
+  /** Newest first, everyone — Admin review. */
+  listRecent(limit: number): Promise<CommsLogEntry[]>;
+}
+
 export interface CredentialUsageRepo {
   record(u: CredentialUsage): Promise<void>;
   /** Newest first. */
@@ -405,6 +450,8 @@ export interface Repositories {
   credentials: CredentialsRepo;
   credentialSecrets: CredentialSecretsRepo;
   credentialUsage: CredentialUsageRepo;
+  commsConsent: CommsConsentRepo;
+  commsLog: CommsLogRepo;
   /** Cheap round-trip used by health checks. */
   ping(): Promise<void>;
 }

@@ -44,6 +44,14 @@ export function createFakeFirestore() {
     limit: (n: number) => query(col, filters, order, n),
     doc: (id?: string) => docRef(`${col}/${id ?? `auto${++auto}`}`),
     async get() {
+      // A collection named this way simulates Firestore's "missing index" error — an empty .details alongside the
+      // real explanation in .message, the shape that exposed a bug where .details (empty) masked .message.
+      if (col === '__missing_index__') {
+        throw Object.assign(new Error('9 FAILED_PRECONDITION: The query requires an index. You can create it here: https://console.firebase.google.com/project/x/firestore/indexes?create_composite=abc'), {
+          code: 9,
+          details: '',
+        });
+      }
       let list = [...docs.keys()].filter((p) => p.startsWith(`${col}/`) && p.split('/').length === col.split('/').length + 1);
       list = list.filter((p) => filters.every(([f, op, v]) => ops[op](docs.get(p)![f], v)));
       if (order) list.sort((a, b) => (docs.get(a)![order[0]] > docs.get(b)![order[0]] ? 1 : -1) * (order[1] === 'desc' ? -1 : 1));

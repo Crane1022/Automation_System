@@ -3,6 +3,7 @@ import request from 'supertest';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AppUser, WorkflowDefinition } from '@widebed/shared';
 import { DELEGATION_LIMITS } from '@widebed/shared';
+import { createSafeHttpClient, type SafeHttpClient, type SafeHttpRequest } from '@widebed/nodes';
 import { loadConfig } from '../src/config.js';
 import { buildContext, startProcessing } from '../src/bootstrap.js';
 import { createApp } from '../src/create-app.js';
@@ -18,6 +19,25 @@ import { createFakeFirestore } from './fake-firestore.js';
 
 type Brain = (prompt: string, system: string) => object;
 let brain: Brain = () => ({ answer: 'ok' });
+/** AUDIT-04 regression: when set, the next AI call simulates a provider error whose
+ * message echoes a secret-shaped value, instead of calling `brain`. */
+let forceAiError: { status: number; message: string } | null = null;
+
+/**
+ * COMMS-02: `send_guest_reminder` now sends through `ctx.http` (the SSRF-guarded
+ * `SafeHttpClient`), never a raw `fetch`. When a test sets `httpHandler`, outbound calls are
+ * captured here instead of hitting the real SafeHttpClient; otherwise every call falls through
+ * to the real one (so SSRF/host-allowlist behaviour is still exercised by default).
+ */
+let httpHandler: ((req: SafeHttpRequest) => { status: number; json: unknown }) | null = null;
+const realHttp = createSafeHttpClient({ allowPrivateNetworks: true, allowedPrivateHosts: [], maxResponseBytes: 5_000_000, maxRedirects: 5, defaultTimeoutMs: 15000 });
+const testHttp: SafeHttpClient = {
+  async request(req) {
+    if (!httpHandler) return realHttp.request(req);
+    const { status, json } = httpHandler(req);
+    return { status, statusText: '', headers: {}, body: JSON.stringify(json), url: req.url };
+  },
+};
 
 const people: Record<string, { role: string; department: string | null }> = {
   boss: { role: 'admin', department: null },
@@ -41,10 +61,12 @@ const ctx = buildContext(
         const body = JSON.parse(init.body ?? '{}');
         const system = body.messages?.[0]?.role === 'system' ? body.messages[0].content : '';
         const prompt = body.messages?.at(-1)?.content ?? '';
+        if (forceAiError) return { status: forceAiError.status, json: { error: { message: forceAiError.message } } };
         if (prompt === 'Reply with the word OK.') return { status: 200, json: { model: body.model, choices: [{ message: { content: 'OK' } }] } };
         return { status: 200, json: { model: body.model, choices: [{ message: { content: JSON.stringify(brain(prompt, system)) } }] } };
       },
     },
+    httpOverride: testHttp,
   },
 );
 startProcessing(ctx);
@@ -162,33 +184,27 @@ describe('Skill risk and approval', () => {
   });
 
   it('a sensitive Skill (risk 3, Send Guest Reminder) always needs approval, and only calls GoHighLevel once approved', async () => {
-    const calls: any[] = [];
-    const realFetch = global.fetch;
-    global.fetch = vi.fn(async (url: any, init: any) => {
-      calls.push({ url: String(url), body: init?.body ? JSON.parse(init.body) : null });
-      if (String(url).includes('/contacts/upsert')) return new Response(JSON.stringify({ contact: { id: 'contact-1' } }), { status: 200 });
-      return new Response(JSON.stringify({ ok: true }), { status: 200 });
-    }) as any;
-    try {
-      const agentId = await newAgent('boss');
-      brain = (prompt) =>
-        prompt.includes('TOOL RESULT of skill_send_guest_reminder') ? { answer: 'Sent it.' } : { say: 'Sending it', tool: 'skill_send_guest_reminder', input: { phone: '+60123456789', guestName: 'Jane', message: 'Your check-in instructions are ready.' } };
-      const chat = (await request(app).post('/api/assistant/chats').set(as('ops')).send({ agentId })).body.chatId;
-      let body = await chatTurn('ops', chat, 'remind Jane');
-      expect(lastReply(body).status).toBe('waiting_approval');
-      expect(lastReply(body).pending).toMatchObject({ tool: 'skill_send_guest_reminder', level: 3, target: 'Guest messaging' });
-      expect(calls).toHaveLength(0); // nothing sent before approval
+    const calls: SafeHttpRequest[] = [];
+    httpHandler = (req) => {
+      calls.push(req);
+      return req.url.includes('/contacts/upsert') ? { status: 200, json: { contact: { id: 'contact-1' } } } : { status: 200, json: { ok: true } };
+    };
+    const agentId = await newAgent('boss');
+    brain = (prompt) =>
+      prompt.includes('TOOL RESULT of skill_send_guest_reminder') ? { answer: 'Sent it.' } : { say: 'Sending it', tool: 'skill_send_guest_reminder', input: { phone: '+60123456789', guestName: 'Jane', message: 'Your check-in instructions are ready.' } };
+    const chat = (await request(app).post('/api/assistant/chats').set(as('ops')).send({ agentId })).body.chatId;
+    let body = await chatTurn('ops', chat, 'remind Jane');
+    expect(lastReply(body).status).toBe('waiting_approval');
+    expect(lastReply(body).pending).toMatchObject({ tool: 'skill_send_guest_reminder', level: 3, target: 'Guest messaging' });
+    expect(calls).toHaveLength(0); // nothing sent before approval
 
-      await request(app).post(`/api/assistant/chats/${chat}/decision`).set(as('ops')).send({ approve: true });
-      await ctx.assistant.idle(chat);
-      body = (await request(app).get(`/api/assistant/chats/${chat}`).set(as('ops'))).body;
-      expect(lastReply(body)).toMatchObject({ status: 'done', text: 'Sent it.' });
-      expect(calls).toHaveLength(2);
-      expect(calls[0].url).toContain('/contacts/upsert');
-      expect(calls[1].url).toContain('/conversations/messages');
-    } finally {
-      global.fetch = realFetch;
-    }
+    await request(app).post(`/api/assistant/chats/${chat}/decision`).set(as('ops')).send({ approve: true });
+    await ctx.assistant.idle(chat);
+    body = (await request(app).get(`/api/assistant/chats/${chat}`).set(as('ops'))).body;
+    expect(lastReply(body)).toMatchObject({ status: 'done', text: 'Sent it.' });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.url).toContain('/contacts/upsert');
+    expect(calls[1]!.url).toContain('/conversations/messages');
   });
 
   it('refuses to send when no messaging connection is set up, after the approval step (server revalidates, never trusts the chat)', async () => {
@@ -237,6 +253,66 @@ describe('Natural-language workflow generation (propose_workflow)', () => {
     expect(created!.status).toBe('inactive');
     expect(created!.publishedVersion).toBeNull();
     expect((created!.draftDefinition as WorkflowDefinition).nodes.map((n) => n.type)).toEqual(['trigger.schedule', 'logic.if']);
+    await request(app).put('/api/approvals/policy').set(as('boss')).send({ lowRiskPolicy: 'auto_in_chat', approvalHours: 24 });
+  });
+
+  it('can draft workflows beyond schedule+if — an event-triggered email with a filter step — and attaches a deterministic guide sticky note', async () => {
+    await request(app).put('/api/approvals/policy').set(as('boss')).send({ lowRiskPolicy: 'ask', approvalHours: 24 });
+    const agentId = await newAgent('boss', { tools: { memory: false, workflows: true, pms: false, browser: false, websites: 'all', skills: ['propose_workflow'] } });
+    const proposal = {
+      name: 'Unpaid booking email',
+      nodes: [
+        { id: 'n1', type: 'trigger.event', name: 'Booking created', config: { eventName: 'booking.created' } },
+        { id: 'n2', type: 'logic.filter', name: 'Only unpaid', config: { conditions: [{ left: '{{ $json.status }}', operator: 'equals', right: 'unpaid' }] } },
+        { id: 'n3', type: 'comm.gmailSend', name: 'Email owner', config: { to: '{{ $json.ownerEmail }}', bcc: 'ops@example.com', subject: 'Unpaid booking', body: 'Please follow up.' } },
+      ],
+      connections: [{ source: 'n1', target: 'n2' }, { source: 'n2', target: 'n3' }],
+    };
+    brain = (prompt, system) => {
+      if (system.includes('You turn one plain-English automation request')) return proposal as any;
+      if (prompt.includes('TOOL RESULT of skill_propose_workflow')) return { answer: 'Drafted it for you to review.' };
+      return { tool: 'skill_propose_workflow', input: { description: 'When a booking is created and unpaid, email the owner and BCC ops@example.com.' } };
+    };
+    const chat = (await request(app).post('/api/assistant/chats').set(as('ops')).send({ agentId })).body.chatId;
+    await chatTurn('ops', chat, 'draft it');
+    await request(app).post(`/api/assistant/chats/${chat}/decision`).set(as('ops')).send({ approve: true });
+    await ctx.assistant.idle(chat);
+
+    const created = (await repos.workflows.listAll(500)).find((w) => w.name === 'Unpaid booking email');
+    expect(created).toBeTruthy();
+    expect((created!.draftDefinition as WorkflowDefinition).nodes.map((n) => n.type)).toEqual(['trigger.event', 'logic.filter', 'comm.gmailSend']);
+
+    const note = created!.draftDefinition.settings?.stickyNotes?.[0];
+    expect(note).toBeTruthy();
+    expect(note!.text).toContain('How to use this AI-drafted workflow');
+    expect(note!.text).toContain('Choose a connection for "Email owner"'); // comm.gmailSend needs a Google connection — never invented
+    expect(note!.text).not.toContain('REPLACE_ME'); // this proposal has no placeholder fields
+    await request(app).put('/api/approvals/policy').set(as('boss')).send({ lowRiskPolicy: 'auto_in_chat', approvalHours: 24 });
+  });
+
+  it('flags a REPLACE_ME placeholder left in the draft on its guide sticky note', async () => {
+    await request(app).put('/api/approvals/policy').set(as('boss')).send({ lowRiskPolicy: 'ask', approvalHours: 24 });
+    const agentId = await newAgent('boss', { tools: { memory: false, workflows: true, pms: false, browser: false, websites: 'all', skills: ['propose_workflow'] } });
+    const proposal = {
+      name: 'Ops alert',
+      nodes: [
+        { id: 'n1', type: 'trigger.manual', name: 'Start', config: {} },
+        { id: 'n2', type: 'comm.telegram', name: 'Alert ops', config: { chatId: 'REPLACE_ME', text: 'Heads up' } },
+      ],
+      connections: [{ source: 'n1', target: 'n2' }],
+    };
+    brain = (prompt, system) => {
+      if (system.includes('You turn one plain-English automation request')) return proposal as any;
+      if (prompt.includes('TOOL RESULT of skill_propose_workflow')) return { answer: 'Drafted it for you to review.' };
+      return { tool: 'skill_propose_workflow', input: { description: 'When run, alert the ops Telegram group.' } };
+    };
+    const chat = (await request(app).post('/api/assistant/chats').set(as('ops')).send({ agentId })).body.chatId;
+    await chatTurn('ops', chat, 'draft it');
+    await request(app).post(`/api/assistant/chats/${chat}/decision`).set(as('ops')).send({ approve: true });
+    await ctx.assistant.idle(chat);
+    const created = (await repos.workflows.listAll(500)).find((w) => w.name === 'Ops alert');
+    const note = created!.draftDefinition.settings?.stickyNotes?.[0];
+    expect(note!.text).toContain('Fill in "chatId" on "Alert ops"');
     await request(app).put('/api/approvals/policy').set(as('boss')).send({ lowRiskPolicy: 'auto_in_chat', approvalHours: 24 });
   });
 
@@ -457,6 +533,20 @@ describe('PUT /api/agents never silently widens tools on omission (merge, not re
   });
 });
 
+describe('AI error redaction (AUDIT-04)', () => {
+  it('never lets an upstream provider error leak a secret-shaped value into the chat transcript', async () => {
+    const agentId = await newAgent('boss', { tools: { memory: false, workflows: false, pms: false, browser: false, websites: 'all', skills: [] } });
+    const chat = (await request(app).post('/api/assistant/chats').set(as('ops')).send({ agentId })).body.chatId;
+    forceAiError = { status: 429, message: 'account token sk-leaked1234567890abcdef is over quota' };
+    const body = await chatTurn('ops', chat, 'hi');
+    const reply = lastReply(body);
+    expect(reply.text).not.toContain('sk-leaked1234567890abcdef');
+    expect(reply.text).toContain('[REDACTED]');
+  });
+});
+
 afterEach(() => {
   brain = () => ({ answer: 'ok' });
+  forceAiError = null;
+  httpHandler = null;
 });

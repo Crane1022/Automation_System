@@ -31,10 +31,11 @@ export const router = createRouter({
         { path: 'users', component: () => import('@/views/UsersView.vue'), meta: { title: 'Users & Permissions', permission: 'user.manage' } },
         { path: 'integrations', component: () => import('@/views/IntegrationsView.vue'), meta: { title: 'Integrations' } },
         { path: 'ai-agents', component: () => import('@/views/AiView.vue'), meta: { title: 'AI Settings' } },
-        // AI Staff (the Widebed Assistant is one of them; old /assistant links still work)
-        { path: 'ai-staff', component: () => import('@/views/AiStaffView.vue'), meta: { underConstruction: true, title: 'AI Staff' } },
-        { path: 'ai-staff/new', component: () => import('@/views/AgentEditView.vue'), meta: { underConstruction: true, title: 'New AI employee', permission: 'agent.manage' } },
-        { path: 'ai-staff/:id/edit', component: () => import('@/views/AgentEditView.vue'), meta: { underConstruction: true, title: 'Edit AI employee' } },
+        // AI Staff (the Widebed Assistant is one of them; old /assistant links still work) — where Admins set AI employees up.
+        // AI Group Chat (below) is the normal, user-facing way to talk to them; this page is admin-only configuration.
+        { path: 'ai-staff', component: () => import('@/views/AiStaffView.vue'), meta: { title: 'AI Staff', permission: 'agent.manage' } },
+        { path: 'ai-staff/new', component: () => import('@/views/AgentEditView.vue'), meta: { title: 'New AI employee', permission: 'agent.manage' } },
+        { path: 'ai-staff/:id/edit', component: () => import('@/views/AgentEditView.vue'), meta: { title: 'Edit AI employee' } },
         { path: 'ai-tasks', component: () => import('@/views/AiTasksView.vue'), meta: { underConstruction: true, title: 'AI Tasks' } },
         { path: 'ai-collaboration', component: () => import('@/views/AiCollaborationView.vue'), meta: { underConstruction: true, title: 'Collaboration' } },
         { path: 'ai-performance', component: () => import('@/views/AiPerformanceView.vue'), meta: { underConstruction: true, title: 'AI Performance' } },
@@ -42,8 +43,11 @@ export const router = createRouter({
         { path: 'ai-approvals', component: () => import('@/views/AiApprovalsView.vue'), meta: { underConstruction: true, title: 'Approvals' } },
         { path: 'ai-schedules', component: () => import('@/views/AiSchedulesView.vue'), meta: { underConstruction: true, title: 'AI Schedules' } },
         { path: 'skills', component: () => import('@/views/SkillsView.vue'), meta: { underConstruction: true, title: 'Skills Library' } },
-        { path: 'ai-staff/:agentId/chat/:chatId?', component: () => import('@/views/AgentChatView.vue'), meta: { underConstruction: true, title: 'AI Staff' } },
+        // 1:1 AI chat — kept reachable (AI Tasks and Approvals deep-link into it), but no longer the normal entry point: AiStaffView's
+        // cards open the edit page, and the sidebar points to AI Group Chat instead.
+        { path: 'ai-staff/:agentId/chat/:chatId?', component: () => import('@/views/AgentChatView.vue'), meta: { title: 'AI Staff' } },
         { path: 'assistant/:id?', redirect: (to) => `/ai-staff/widebed-assistant/chat${typeof to.params.id === 'string' && to.params.id ? `/${to.params.id}` : ''}` },
+        { path: 'ai-group/:chatId?', component: () => import('@/views/GroupChatView.vue'), meta: { title: 'AI Group Chat' } },
         { path: 'credentials', component: () => import('@/views/CredentialsView.vue'), meta: { title: 'Credentials' } },
         { path: 'schedules', component: () => import('@/views/SchedulesView.vue'), meta: { title: 'Schedules' } },
         { path: 'templates', component: () => import('@/views/TemplatesView.vue'), meta: { title: 'Templates' } },

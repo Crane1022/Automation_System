@@ -1,7 +1,7 @@
 import { FieldValue, Timestamp, type Firestore, type Query } from 'firebase-admin/firestore';
 import type { Credential, CustomStep, Execution, ExecutionStep, Workflow, WorkflowVersion } from '@widebed/shared';
 import { TERMINAL_STATUSES } from '@widebed/shared';
-import type { AuditLog, CredentialUsage, ExecutionFilter, Repositories, StoredExecution, WebhookEndpoint } from './types.js';
+import type { AuditLog, CommsConsent, CommsLogEntry, CredentialUsage, ExecutionFilter, Repositories, StoredExecution, WebhookEndpoint } from './types.js';
 
 /**
  * Firestore implementation.
@@ -53,6 +53,9 @@ export function createFirestoreRepositories(db: Firestore, opts: { retentionDays
     // Needs a composite index: credentialId (Ascending), createdAt (Descending) — same pattern as
     // the other collections here that filter on one field and order by another.
     credentialUsage: db.collection('credentialUsage'),
+    commsConsent: db.collection('commsConsent'),
+    // Needs a composite index: phone (Ascending), createdAt (Descending).
+    commsLog: db.collection('commsLog'),
   };
 
   const writeChunks = async (ref: FirebaseFirestore.DocumentReference, chunks: { index: number }[]) => {
@@ -581,6 +584,23 @@ export function createFirestoreRepositories(db: Firestore, opts: { retentionDays
         const snap = await q.limit(limit + 1).get();
         const docs = snap.docs.slice(0, limit);
         return { items: docs.map((d) => d.data() as CredentialUsage), nextCursor: snap.docs.length > limit ? docs[docs.length - 1].id : null };
+      },
+    },
+    commsConsent: {
+      async get(key) { const d = await C.commsConsent.doc(key).get(); return d.exists ? (d.data() as CommsConsent) : null; },
+      async set(c) { await C.commsConsent.doc(c.key).set(c); },
+      async delete(key) { await C.commsConsent.doc(key).delete(); },
+      async list(limit) { const snap = await C.commsConsent.limit(limit).get(); return snap.docs.map((d) => d.data() as CommsConsent); },
+    },
+    commsLog: {
+      async add(entry) { await C.commsLog.doc(entry.logId).set(entry); },
+      async listForPhone(phone, limit) {
+        const snap = await C.commsLog.where('phone', '==', phone).orderBy('createdAt', 'desc').limit(limit).get();
+        return snap.docs.map((d) => d.data() as CommsLogEntry);
+      },
+      async listRecent(limit) {
+        const snap = await C.commsLog.orderBy('createdAt', 'desc').limit(limit).get();
+        return snap.docs.map((d) => d.data() as CommsLogEntry);
       },
     },
   };

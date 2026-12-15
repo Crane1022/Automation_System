@@ -35,6 +35,8 @@ export interface AssistantMessage {
   text: string;
   status: AssistantMessageStatus;
   steps: AssistantStep[];
+  /** Which AI employee said this (group chats only — a single-agent chat's agentId is on the chat itself). */
+  agentId?: string | null;
   /** An action waiting for “Approve / Don’t do it”. */
   pending?: { tool: string; label: string; details: string; level?: 1 | 2 | 3 | 4; target?: string; approvalId?: string | null; expiresAt?: string | null } | null;
   files?: AssistantFile[];
@@ -49,13 +51,24 @@ export interface AssistantMessage {
 export interface AssistantChat {
   chatId: string;
   ownerId: string;
-  /** Which AI employee (missing on old chats = the Widebed Assistant). */
+  /** Which AI employee (missing on old chats = the Widebed Assistant). Unset on a group chat — see participantAgentIds. */
   agentId?: string;
+  /** Set only on a group chat: 2+ AI employees sharing one thread, replying to the person and each other. */
+  participantAgentIds?: string[];
   title: string;
   status: 'idle' | 'running' | 'waiting';
   createdAt: string;
   updatedAt: string;
 }
+
+/**
+ * How a Group Chat message is answered (chosen per message, not fixed on the chat):
+ *   discussion — the chosen AI employees take turns, each seeing what the others (and the person)
+ *     just said, up to a few rounds, until nobody has anything to add.
+ *   individual — every chosen AI employee answers the same message once, independently, without
+ *     seeing each other's replies — for comparing their answers side by side.
+ */
+export type GroupChatMode = 'discussion' | 'individual';
 
 export interface AssistantMemory {
   memoryId: string;

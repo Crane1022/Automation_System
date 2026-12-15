@@ -2,6 +2,8 @@ import type { Credential, CustomStep, Execution, ExecutionStep, Workflow, Workfl
 import { TERMINAL_STATUSES } from '@widebed/shared';
 import type {
   AuditLog,
+  CommsConsent,
+  CommsLogEntry,
   CredentialUsage,
   ExecutionFilter,
   Repositories,
@@ -41,6 +43,8 @@ export function createMemoryRepositories(): Repositories {
   const credentialUsage: CredentialUsage[] = [];
   const creds = new Map<string, Credential>();
   const secrets = new Map<string, string>();
+  const commsConsent = new Map<string, CommsConsent>();
+  const commsLog: CommsLogEntry[] = [];
 
   const clone = <T>(v: T): T => structuredClone(v);
   const byNewest = <T extends { updatedAt?: string; createdAt?: string }>(a: T, b: T) =>
@@ -329,6 +333,17 @@ export function createMemoryRepositories(): Repositories {
         const items = rows.slice(start, start + limit).map(clone);
         return { items, nextCursor: start + limit < rows.length ? items[items.length - 1].usageId : null };
       },
+    },
+    commsConsent: {
+      async get(key) { return commsConsent.has(key) ? clone(commsConsent.get(key)!) : null; },
+      async set(c) { commsConsent.set(c.key, clone(c)); },
+      async delete(key) { commsConsent.delete(key); },
+      async list(limit) { return [...commsConsent.values()].slice(0, limit).map(clone); },
+    },
+    commsLog: {
+      async add(entry) { commsLog.unshift(clone(entry)); },
+      async listForPhone(phone, limit) { return commsLog.filter((e) => e.phone === phone).slice(0, limit).map(clone); },
+      async listRecent(limit) { return commsLog.slice(0, limit).map(clone); },
     },
   };
 }

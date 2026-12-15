@@ -1,4 +1,5 @@
 import { intersectSkills } from './skills.js';
+import type { AiService } from './credentials.js';
 
 /**
  * AI Staff — custom AI employees built on the Widebed Assistant engine.
@@ -96,6 +97,8 @@ export type AgentSummary = Pick<
 > & {
   /** Plain words, e.g. "Gemini · gemini-2.5-flash". */
   aiName: string | null;
+  /** Which AI company this employee's own connection uses (null = none configured yet, or it falls back to the shared one with no provider set). For Group Chat's Gemini/Claude/OpenAI participant badges. */
+  aiService: AiService | null;
   tools: AgentTools;
   /** Full control (Admins). */
   canManage: boolean;

@@ -4,6 +4,7 @@ import {
   DEFAULT_AGENT_ID,
   DEFAULT_ASSISTANT_SETTINGS,
   memorySecretProblem,
+  redactErrorMessage,
   type AgentTools,
   type AiAgent,
   type AgentSummary,
@@ -17,14 +18,14 @@ import {
   type AssistantStep,
   type Credential,
 } from '@widebed/shared';
-import type { NodeRegistry } from '@widebed/nodes';
+import type { MessagingComplianceServices, NodeRegistry, SafeHttpClient } from '@widebed/nodes';
 import type { Repositories, StoredAssistantChat } from '../repositories/types.js';
 import { listAllCredentials, type CredentialService } from '../services/credential-service.js';
 import type { ExecutionService } from '../services/execution-service.js';
 import { badRequest, conflict, forbidden, notFound } from '../lib/http-error.js';
 import { newId, nowIso } from '../lib/ids.js';
 import { runAgent, type AgentOutcome, type AgentStepEvent, type AgentTool, type TranscriptEntry } from './agent.js';
-import { MAX_MEMORIES, agentMemories, memoryTools, pmsTools, workflowTools } from './tools.js';
+import { MAX_MEMORIES, agentMemories, codeTools, memoryTools, pmsTools, workflowTools } from './tools.js';
 import { skillsFor, skillTool, type SkillRegistry } from './skills.js';
 import { AgentRegistry, identityText } from './agents.js';
 import type { ApprovalService } from './approvals.js';
@@ -85,6 +86,11 @@ export interface AssistantDeps {
   registry: NodeRegistry;
   skills: SkillRegistry;
   audit: AuditFn;
+  /** SSRF-guarded client (Milestone 1.2 / COMMS-02): Skills that call an external provider
+   * (e.g. send_guest_reminder → GoHighLevel) must go through this, never a raw fetch. */
+  http: SafeHttpClient;
+  /** Guest-messaging opt-out enforcement and communication audit (Milestone 3.3/3.4). */
+  comms: MessagingComplianceServices;
   /** For tests: wait settings of run_workflow. */
   workflowWait?: { waitMs?: number; pollMs?: number };
 }
@@ -267,6 +273,7 @@ export class AssistantService {
           model: a.model,
           canDelegate: a.canDelegate ?? false,
           aiName: ai ? `${service ? AI_SERVICE_INFO[service].label : ai.name} · ${a.model || ai.details.model || (service ? AI_SERVICE_INFO[service].defaultModel : '')}` : null,
+          aiService: service ?? null,
           tools: a.tools,
           canManage: this.agents.canManage(user),
           canEdit: this.agents.canEdit(user, a),
@@ -291,7 +298,11 @@ export class AssistantService {
 
   private async ownChat(user: AppUser, chatId: string) {
     const c = await this.d.repos.assistant.getChat(chatId);
-    if (!c || c.ownerId !== user.uid) throw notFound('Chat not found');
+    // A group chat (see group-chat.ts) lives in the same collection but is only ever read or
+    // changed through GroupChatService — every single-agent method here (getChat, send, decide,
+    // stop, subscribe, …) goes through this one guard, so none of them can be pointed at one by
+    // an id that happens to belong to a group instead.
+    if (!c || c.ownerId !== user.uid || c.participantAgentIds?.length) throw notFound('Chat not found');
     // A run that died with a server restart: free the chat.
     if (c.status === 'running' && !this.running.has(chatId) && Date.now() - Date.parse(c.updatedAt) > STALE_MS) {
       await this.d.repos.assistant.updateChat(chatId, { status: 'idle', updatedAt: nowIso() });
@@ -302,7 +313,7 @@ export class AssistantService {
 
   async listChats(user: AppUser, agentId: string = DEFAULT_AGENT_ID) {
     return (await this.d.repos.assistant.listChats(user.uid, 300))
-      .filter((c) => (c.agentId ?? DEFAULT_AGENT_ID) === agentId)
+      .filter((c) => !c.participantAgentIds?.length && (c.agentId ?? DEFAULT_AGENT_ID) === agentId)
       .slice(0, 100)
       .map((c) => this.publicChat(c));
   }
@@ -609,6 +620,10 @@ export class AssistantService {
   ) {
     const s = await this.settings();
     const tools: AgentTool[] = opts.memory === false ? [] : [...memoryTools(this.d.repos, user, opts.agentId ?? DEFAULT_AGENT_ID)];
+    // The sandboxed calculator has no side effects and touches nothing beyond data the AI already
+    // has from another tool, so — unlike PMS/workflows/browser/Skills — it needs no capability
+    // flag of its own and is always available, same as memory.
+    tools.push(...codeTools());
     if (opts.knowledge !== false) {
       // Only offered when there is at least one document this person and this AI may use.
       const agentId = opts.agentId ?? DEFAULT_AGENT_ID;
@@ -635,7 +650,7 @@ export class AssistantService {
     if (opts.caps) {
       const eligible = skillsFor(this.d.skills, opts.caps);
       if (eligible.length) {
-        const skillCtx = { user, department: user.department, repos: this.d.repos, credentials: this.d.credentials, registry: this.d.registry, pmsCredentialId, aiCredentialId: opts.aiCredentialId ?? s.aiCredentialId, messagingCredentialId: s.messagingCredentialId, audit: this.d.audit };
+        const skillCtx = { user, department: user.department, repos: this.d.repos, credentials: this.d.credentials, registry: this.d.registry, pmsCredentialId, aiCredentialId: opts.aiCredentialId ?? s.aiCredentialId, messagingCredentialId: s.messagingCredentialId, audit: this.d.audit, http: this.d.http, comms: this.d.comms };
         for (const skill of eligible) tools.push(skillTool(skill, skillCtx));
       }
     }
@@ -656,7 +671,7 @@ export class AssistantService {
     const has = (prefix: string) => tools.some((x) => x.name.startsWith(prefix));
     const skillCount = tools.filter((x) => x.name.startsWith('skill_')).length;
     return [
-      `What you can use right now: Company Knowledge ${has('search_knowledge') ? 'YES (search it for company rules and procedures before answering)' : 'NO'}, PMS data ${has('pms_') ? 'YES' : 'NO (not connected for this person)'}, workflows ${has('list_workflows') ? 'YES' : 'NO'}, web browser ${has('browser_') ? 'YES' : 'NO (switched off or no saved website)'}, Skills ${skillCount ? `YES (${skillCount} available — prefer a Skill over a general tool when one matches the request)` : 'NO'}.`,
+      `What you can use right now: Company Knowledge ${has('search_knowledge') ? 'YES (search it for company rules and procedures before answering)' : 'NO'}, PMS data ${has('pms_') ? 'YES' : 'NO (not connected for this person)'}, workflows ${has('list_workflows') ? 'YES' : 'NO'}, web browser ${has('browser_') ? 'YES' : 'NO (switched off or no saved website)'}, Skills ${skillCount ? `YES (${skillCount} available — prefer a Skill over a general tool when one matches the request)` : 'NO'}, calculations ${has('run_calculation') ? 'YES (run_calculation — use it for totals, grouping, sorting or date math over data a tool already gave you, instead of adding it up yourself)' : 'NO'}.`,
       `You are talking with ${user.name} (${user.role.replace('_', ' ')}${user.department ? `, ${user.department} department` : ''}).`,
       `Today is ${t.weekday}, ${t.display} (${t.date}), Malaysia time.`,
       agent && !agent.memoryEnabled
@@ -665,6 +680,37 @@ export class AssistantService {
           ? `What you remember about ${user.name} (ids for “forget”):\n${memories.map((m) => `- [${m.memoryId}] ${m.text}`).join('\n')}`
           : `You do not remember anything about ${user.name} yet.`,
     ].join('\n');
+  }
+
+  /** The agent's own AI call, usage-tracked the same as a normal chat turn (used by group chats too — see toolsForParticipant). */
+  async aiForAgent(user: AppUser, agent: AiAgent) {
+    return this.aiFor(user, agent, 'chat');
+  }
+
+  /**
+   * The same tool set a single-agent chat gets (memory, Company Knowledge, PMS, workflows, Skills —
+   * gated by this AI employee's own capabilities exactly as toolsFor() above does), for a Group
+   * Chat turn (group-chat.ts). Deliberately narrower than a 1:1 chat in two ways: no saved-website
+   * browsing (a group turn has no browser session or live-view UI of its own yet) and no
+   * delegation (handing work to other AI staff is a different, one-way system — delegation.ts).
+   */
+  async toolsForParticipant(user: AppUser, chatId: string, agent: AiAgent): Promise<AgentTool[]> {
+    return this.toolsFor(user, chatId, {
+      agentId: agent.agentId,
+      memory: agent.memoryEnabled && agent.tools.memory,
+      knowledge: agent.tools.knowledge !== false,
+      workflows: agent.tools.workflows,
+      pms: agent.tools.pms,
+      browser: false,
+      websites: agent.tools.websites,
+      caps: ownCapableTools(agent),
+      aiCredentialId: agent.aiCredentialId,
+    });
+  }
+
+  /** The same "what you can use, who you're talking to, what you remember" block a 1:1 chat gets, for a Group Chat turn. */
+  async contextForParticipant(user: AppUser, tools: AgentTool[], agent: AiAgent) {
+    return this.context(user, tools, agent);
   }
 
   private async aiFor(user: AppUser, agent: AiAgent | undefined, source: 'chat' | 'task') {
@@ -770,7 +816,10 @@ export class AssistantService {
         onToolDone: (tool, input, ok) => (ok ? this.approvals?.markUsedIfGranted({ chatId }, tool, input) : undefined),
       });
     } catch (err) {
-      outcome = { kind: 'answer', text: `Sorry, something went wrong: ${(err as Error).message}` };
+      // Defense in depth: runAgent() already redacts and rethrows a safe message for its own
+      // AI-call errors, but any other thrown error (approvals, browser, a tool outside the
+      // Skill/runTool path) must not reach the user's chat transcript unredacted either.
+      outcome = { kind: 'answer', text: `Sorry, something went wrong: ${redactErrorMessage((err as Error).message)}` };
       failed = true;
     }
     await saving;
@@ -819,7 +868,7 @@ export class AssistantService {
   /* --------------------------------------------- Stage 4: scheduled agent */
 
   /** Runs the assistant without a person (AI Agent workflow step). Returns its final answer and the steps it took. */
-  async runHeadless(user: AppUser, req: HeadlessAgentRequest): Promise<{ answer: string; steps: string[]; files: SavedFile[]; pending?: HeadlessPending; transcript: TranscriptEntry[] }> {
+  async runHeadless(user: AppUser, req: HeadlessAgentRequest): Promise<{ answer: string; steps: string[]; files: SavedFile[]; refused?: { tool: string; label: string }[]; pending?: HeadlessPending; transcript: TranscriptEntry[] }> {
     const agent = await this.agents.getForChat(user, req.agentId ?? DEFAULT_AGENT_ID).catch(() => {
       throw new Error('This AI employee does not exist, is switched off, or this person may not use it.');
     });
@@ -880,11 +929,11 @@ export class AssistantService {
         onUsage: req.onUsage,
       });
       if (outcome.kind === 'approval') {
-        const { kind: _k, ...pending } = outcome;
+        const { kind: _k, refused: _r, ...pending } = outcome;
         return { answer: '', steps, files, pending, transcript };
       }
       const answer = outcome.kind === 'answer' || outcome.kind === 'limit' ? outcome.text : outcome.kind === 'stopped' ? 'Stopped.' : 'The assistant needed a person and could not finish.';
-      return { answer, steps, files, transcript };
+      return { answer, steps, files, refused: outcome.refused, transcript };
     } finally {
       await this.d.browser?.close(chatId);
     }

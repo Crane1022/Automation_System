@@ -1,4 +1,4 @@
-import type { RiskLevel } from '@widebed/shared';
+import { redactErrorMessage, type RiskLevel } from '@widebed/shared';
 import type { AiRequest, AiResponse } from '@widebed/nodes';
 import { parseAiJson } from '@widebed/nodes';
 
@@ -52,12 +52,23 @@ export interface AgentStepEvent {
   detail?: string;
 }
 
-export type AgentOutcome =
+export type AgentOutcome = (
   | { kind: 'answer'; text: string }
   | { kind: 'ask'; text: string }
   | { kind: 'approval'; tool: string; input: unknown; label: string; details: string; say: string; level: RiskLevel; target: string }
   | { kind: 'limit'; text: string }
-  | { kind: 'stopped' };
+  | { kind: 'stopped' }
+) & {
+  /**
+   * WF-01: an automatic run (no person watching — `interactive: false`, e.g. a workflow's AI
+   * Agent step) has no one to ask when an action needs approval, so it is refused instead — but
+   * refusing used to only ever show up buried in a sentence of the final answer text, which is
+   * easy for a workflow's next step to never actually read. Every refused action in this run is
+   * listed here too, so a workflow can branch on "did the agent want to do something a person
+   * needs to approve" instead of relying on the AI to have mentioned it clearly in prose.
+   */
+  refused?: { tool: string; label: string }[];
+};
 
 export interface RunAgentOptions {
   /** Calls the AI. `onText` (when given) receives the raw answer while it is being written. */
@@ -153,6 +164,7 @@ export function systemPrompt(context: string, tools: AgentTool[], interactive: b
     '- Plan: think which tool gives the answer, call it, read the result, call another if needed (you may use several tools in a row), then answer.',
     '- If a query returns nothing, try once more with a looser filter (e.g. no status filter, a different field) before saying nothing was found.',
     '- For “older than / within / today / tomorrow” questions use the date filter of the PMS tool instead of working out dates yourself.',
+    '- For totals, grouping, sorting, percentages or other arithmetic over data you already have, use run_calculation (when offered) instead of adding it up yourself — it is exact, you are not.',
     '- If something you need is not connected (no PMS tool, no website), say plainly what is missing and that an IT Admin can switch it on (AI Agents page).',
     '',
     'MEMORY:',
@@ -189,6 +201,10 @@ export async function runAgent(o: RunAgentOptions): Promise<AgentOutcome> {
   const signal = o.signal ?? new AbortController().signal;
   const maxRounds = o.maxRounds ?? 10;
   const step = async (e: AgentStepEvent) => o.onStep?.(e);
+  // WF-01: collected across the whole run and attached to whatever outcome we return — see
+  // AgentOutcome's `refused` field for why.
+  const refused: { tool: string; label: string }[] = [];
+  const finish = (outcome: AgentOutcome): AgentOutcome => (refused.length ? { ...outcome, refused } : outcome);
 
   const runTool = async (tool: AgentTool, input: unknown) => {
     const stepKey = key();
@@ -201,7 +217,10 @@ export async function runAgent(o: RunAgentOptions): Promise<AgentOutcome> {
       await o.onToolDone?.(tool.name, input, true);
     } catch (err) {
       if (signal.aborted) throw err;
-      const msg = (err as Error)?.message ?? String(err);
+      // Upstream providers sometimes echo credential-shaped values back in their error text
+      // (an API key, a bearer token) — this can reach a user-visible transcript step detail,
+      // so it must be scrubbed the same way the workflow engine redacts node errors.
+      const msg = redactErrorMessage((err as Error)?.message ?? String(err));
       await step({ kind: 'error', stepKey, label, detail: msg });
       o.transcript.push({ role: 'tool', tool: tool.name, input, result: `ERROR: ${msg}` });
       await o.onToolDone?.(tool.name, input, false);
@@ -215,7 +234,7 @@ export async function runAgent(o: RunAgentOptions): Promise<AgentOutcome> {
   }
 
   for (let round = 0; round < maxRounds; round++) {
-    if (signal.aborted) return { kind: 'stopped' };
+    if (signal.aborted) return finish({ kind: 'stopped' });
     const thinkKey = key();
     await step({ kind: 'start', stepKey: thinkKey, label: 'Thinking…' });
     let reply: Record<string, unknown>;
@@ -234,15 +253,23 @@ export async function runAgent(o: RunAgentOptions): Promise<AgentOutcome> {
       o.onUsage?.({ inputTokens: res.inputTokens ?? 0, outputTokens: res.outputTokens ?? 0, model: res.model });
       reply = parseAiJson(res.text);
     } catch (err) {
-      if (signal.aborted) return { kind: 'stopped' };
-      await step({ kind: 'error', stepKey: thinkKey, label: 'Thinking…', detail: (err as Error).message });
-      throw err;
+      if (signal.aborted) return finish({ kind: 'stopped' });
+      // Redact once, here, and rethrow the redacted message — every caller up the chain
+      // (chat answer text, step details, logs) then sees only the safe version, instead of
+      // each of them needing to remember to call redactErrorMessage() themselves. `retryable`
+      // (e.g. a 503 from the AI provider) must survive this rewrap — it's how the scheduled
+      // AI-task retry decides whether to try again.
+      const safe = redactErrorMessage((err as Error)?.message ?? String(err));
+      await step({ kind: 'error', stepKey: thinkKey, label: 'Thinking…', detail: safe });
+      const rethrown = new Error(safe);
+      if ((err as any)?.retryable) (rethrown as any).retryable = true;
+      throw rethrown;
     }
     await step({ kind: 'done', stepKey: thinkKey, label: 'Thinking…' });
 
     if (typeof reply.answer === 'string') {
       o.transcript.push({ role: 'assistant', text: reply.answer });
-      return { kind: 'answer', text: reply.answer };
+      return finish({ kind: 'answer', text: reply.answer });
     }
     if (typeof reply.ask === 'string') {
       if (!interactive) {
@@ -250,7 +277,7 @@ export async function runAgent(o: RunAgentOptions): Promise<AgentOutcome> {
         continue;
       }
       o.transcript.push({ role: 'assistant', text: reply.ask });
-      return { kind: 'ask', text: reply.ask };
+      return finish({ kind: 'ask', text: reply.ask });
     }
     const name = String(reply.tool ?? '');
     const tool = byName.get(name);
@@ -267,13 +294,14 @@ export async function runAgent(o: RunAgentOptions): Promise<AgentOutcome> {
       const verdict = o.gate ? await o.gate({ tool: name, input, level, details, target }) : needs ? (interactive ? 'ask' : 'refuse') : 'run';
       if (verdict === 'refuse') {
         o.transcript.push({ role: 'tool', tool: name, input, result: 'Not allowed in automatic runs: this action needs a person to approve it. Do not try again; explain in your answer.' });
+        refused.push({ tool: name, label: tool.label(input) });
         continue;
       }
-      if (verdict === 'ask') return { kind: 'approval', tool: name, input, label: tool.label(input), details, say: typeof reply.say === 'string' ? reply.say : '', level, target };
+      if (verdict === 'ask') return finish({ kind: 'approval', tool: name, input, label: tool.label(input), details, say: typeof reply.say === 'string' ? reply.say : '', level, target });
     }
     await runTool(tool, input);
   }
   const text = 'I stopped because this took too many steps. Please tell me what to focus on, and I will continue.';
   o.transcript.push({ role: 'assistant', text });
-  return { kind: 'limit', text };
+  return finish({ kind: 'limit', text });
 }

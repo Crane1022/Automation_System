@@ -114,9 +114,9 @@ async function remove(a: AgentSummary) {
   }
 }
 
+// This page configures AI employees (job, instructions, which AI company they're connected to); talking to them happens in AI Group Chat.
 const open = (a: AgentSummary) => {
-  if (a.status === 'active') router.push(`/ai-staff/${a.agentId}/chat`);
-  else if (a.canEdit) router.push(`/ai-staff/${a.agentId}/edit`);
+  if (a.canEdit) router.push(`/ai-staff/${a.agentId}/edit`);
 };
 const toolNames = (a: AgentSummary) =>
   [a.canDelegate && 'Manager', a.tools.pms && 'PMS', a.tools.workflows && 'Workflows', a.tools.browser && 'Websites', a.tools.messaging && 'Messaging', a.tools.memory && 'Memory'].filter(Boolean) as string[];
@@ -125,8 +125,9 @@ const visibilityLabel = { private: 'Private', department: 'Department', company:
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1280px] mx-auto">
-    <PageHeader title="AI Staff" subtitle="Your team of AI employees. Click one to chat with it — each has its own job, instructions, memory and tools.">
+    <PageHeader title="AI Staff" subtitle="Your team of AI employees. Click one to set up its job, instructions, memory and tools — to talk with them, go to AI Group Chat.">
       <RouterLink v-if="auth.can('credential.manage')" to="/ai-agents" class="btn-secondary"><Settings2 class="size-4" />AI Settings</RouterLink>
+      <RouterLink to="/ai-group" class="btn-secondary"><Users class="size-4" />AI Group Chat</RouterLink>
       <button v-if="canManage" class="btn-primary" @click.stop="openPicker"><UserPlus class="size-4" />New AI employee</button>
     </PageHeader>
 

@@ -143,11 +143,12 @@ async function remove(t: WorkflowTemplate) {
         data-no-loading
         @click="preview(t)"
       >
-        <div class="flex items-center gap-1">
-          <template v-for="(s, i) in stepsOf(t)" :key="s.node.id">
+        <!-- Steps wrap onto more lines inside the card; each arrow stays with the step before it. -->
+        <div class="flex flex-wrap items-center gap-x-1 gap-y-1.5 min-w-0">
+          <span v-for="(s, i) in stepsOf(t)" :key="s.node.id" class="inline-flex items-center gap-1">
             <NodeIcon :icon="s.desc?.icon ?? 'box'" :category="s.desc?.category ?? 'data'" size="sm" />
             <ArrowRight v-if="i < stepsOf(t).length - 1" class="size-3 text-subtle" />
-          </template>
+          </span>
         </div>
         <div class="flex-1">
           <div class="font-semibold text-[14px] group-hover:text-brand">{{ t.name }}</div>

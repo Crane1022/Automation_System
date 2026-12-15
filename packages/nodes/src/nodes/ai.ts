@@ -321,8 +321,8 @@ export const aiAgent = defineNode({
     ],
     inputSchema: { description: 'One agent run per item.' },
     outputSchema: {
-      description: 'The same item plus the agent’s answer, the steps it took and any files it downloaded.',
-      example: [{ json: { answer: '3 unpaid bills: …', agentSteps: ['Opening myTNB', 'Signing in', 'Reading the page'], files: [{ name: 'bill-2026-10.pdf' }] } }],
+      description: 'The same item plus the agent’s answer, the steps it took, any files it downloaded, and actionsNeedingApproval (actions it wanted to do but could not — nobody is here to ask; empty when there were none).',
+      example: [{ json: { answer: '3 unpaid bills: …', agentSteps: ['Opening myTNB', 'Signing in', 'Reading the page'], files: [{ name: 'bill-2026-10.pdf' }], actionsNeedingApproval: [] } }],
     },
     retryable: false,
     available: true,
@@ -358,7 +358,11 @@ export const aiAgent = defineNode({
         ...(String(c.agent ?? '').trim() ? { agent: String(c.agent).trim() } : {}),
         signal: ctx.signal,
       });
-      out.push({ json: { ...ctx.items[i]!.json, [c.saveAs]: res.answer, agentSteps: res.steps, files: res.files } });
+      // WF-01: nobody is watching this run, so an action that needed a person's approval was
+      // refused rather than asked — `actionsNeedingApproval` lets the workflow notice that and
+      // tell someone (e.g. filter on its length, then email an admin), instead of that only ever
+      // showing up as a sentence inside the answer text that the next step may not even read.
+      out.push({ json: { ...ctx.items[i]!.json, [c.saveAs]: res.answer, agentSteps: res.steps, files: res.files, actionsNeedingApproval: res.refused ?? [] } });
     }
     return { outputs: { main: out } };
   },

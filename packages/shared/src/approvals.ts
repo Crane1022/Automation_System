@@ -22,7 +22,8 @@ export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | '
 
 export interface AgentApproval {
   approvalId: string;
-  source: 'chat' | 'task';
+  /** 'group' = asked inside a Group Chat (group-chat.ts) — uses `chatId` the same way 'chat' does. */
+  source: 'chat' | 'task' | 'group';
   chatId: string | null;
   taskId: string | null;
   agentId: string;

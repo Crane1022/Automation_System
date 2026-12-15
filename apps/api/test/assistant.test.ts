@@ -10,7 +10,7 @@ import { createApp } from '../src/create-app.js';
 import { createMemoryRepositories } from '../src/repositories/memory.js';
 import type { TokenVerifier } from '../src/auth/verifier.js';
 import type { BrowserLauncher, BrowserPage } from '../src/assistant/browser.js';
-import { pmsTools } from '../src/assistant/tools.js';
+import { codeTools, pmsTools } from '../src/assistant/tools.js';
 import { runAgent } from '../src/assistant/agent.js';
 
 /* ---------------------------------------------------------------- fake AI */
@@ -247,6 +247,47 @@ describe('PMS tool', () => {
   });
 });
 
+describe('Sandboxed calculator tool', () => {
+  const ctxArg = { signal: new AbortController().signal, progress() {} };
+  const [run] = codeTools();
+
+  it('computes a result over the data it is given', async () => {
+    const res = await run!.run({ input: { payments: [{ amount: 500 }, { amount: 1350 }] }, code: 'result = input.payments.reduce((s, p) => s + p.amount, 0);' }, ctxArg);
+    expect(res).toBe(1850);
+  });
+
+  it('has no access to Node globals (require, process, fs, network)', async () => {
+    for (const code of ['result = typeof require;', 'result = typeof process;', 'result = typeof fetch;', 'result = typeof __dirname;']) {
+      expect(await run!.run({ code }, ctxArg)).toBe('undefined');
+    }
+  });
+
+  it('blocks eval and the Function constructor (the usual vm escape routes)', async () => {
+    await expect(run!.run({ code: 'result = eval("1+1");' }, ctxArg)).rejects.toThrow(/Code error/);
+    await expect(run!.run({ code: 'result = Function("return 1")();' }, ctxArg)).rejects.toThrow(/Code error/);
+  });
+
+  it('times out an infinite loop instead of hanging', async () => {
+    await expect(run!.run({ code: 'while (true) {}' }, ctxArg)).rejects.toThrow(/Code error/);
+  });
+
+  it('requires `result` to be set, and to plain JSON data', async () => {
+    await expect(run!.run({ code: '1 + 1;' }, ctxArg)).rejects.toThrow(/never set `result`/);
+    await expect(run!.run({ code: 'result = () => 1;' }, ctxArg)).rejects.toThrow(/not plain data/);
+  });
+
+  it('rejects code with no body and caps an oversized result', async () => {
+    await expect(run!.run({ code: '' }, ctxArg)).rejects.toThrow(/No code to run/);
+    await expect(run!.run({ code: 'result = "x".repeat(30000);' }, ctxArg)).rejects.toThrow(/too large/);
+  });
+
+  it('gets a deep clone of `input`, never the original object', async () => {
+    const original = { amount: 10 };
+    await run!.run({ input: { original }, code: 'input.original.amount = 999; result = input.original.amount;' }, ctxArg);
+    expect(original.amount).toBe(10);
+  });
+});
+
 describe('Browser with a saved website login', () => {
   it('checks the website addresses when saving a login', async () => {
     const bad = await request(app).post('/api/credentials/website').set(as('it')).send({ name: 'x', loginUrl: 'http://mytnb.com.my', username: 'a', password: 'b' });
@@ -350,7 +391,11 @@ describe('AI Agent step (scheduled jobs)', () => {
       await new Promise((r) => setTimeout(r, 25));
     }
     expect(exec.status).toBe('success');
-    expect(exec.steps.find((s: any) => s.nodeId === 'a').outputData.main[0]).toMatchObject({ answer: 'I could not run the workflow without approval.' });
+    const out = exec.steps.find((s: any) => s.nodeId === 'a').outputData.main[0];
+    expect(out).toMatchObject({ answer: 'I could not run the workflow without approval.' });
+    // WF-01: the refusal is not just buried in the answer sentence — it is a structured field the
+    // next step of the workflow could branch on (e.g. to alert an admin that something needed approval).
+    expect(out.actionsNeedingApproval).toEqual([{ tool: 'run_workflow', label: 'Running workflow x' }]);
   });
 
   it('the agent loop never asks questions when nobody is there', async () => {

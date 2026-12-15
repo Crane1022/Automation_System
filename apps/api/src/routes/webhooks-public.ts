@@ -1,5 +1,5 @@
 import express, { Router } from 'express';
-import { TERMINAL_STATUSES } from '@widebed/shared';
+import { isSensitiveHeaderName, TERMINAL_STATUSES } from '@widebed/shared';
 import { parseOrigins } from '@widebed/nodes';
 import type { AppContext } from '../context.js';
 import { ah } from '../middleware/errors.js';
@@ -7,8 +7,12 @@ import { rateLimit } from '../middleware/rate-limit.js';
 import { verifyHmac } from '../lib/crypto.js';
 import { multipartBoundary, parseMultipart, sniffFileType } from '../lib/multipart.js';
 import { FILE_TYPES } from '../services/file-service.js';
+import { fallbackDedupKey } from '../lib/dedup.js';
 
-/** Headers that are never forwarded into workflow data. */
+/** Headers that are never forwarded into workflow data: routing/proxy headers that aren't ours to
+ * keep, plus (via isSensitiveHeaderName, the same check `redactSecrets` uses) anything that looks
+ * like it's carrying a credential — a caller's own "X-Api-Key"/"X-Auth-Token" is not on the fixed
+ * list below, but is still a secret the caller controls and that this endpoint must not store as-is. */
 const DROP_HEADERS = /^(authorization|cookie|proxy-authorization|x-widebed-signature|x-forwarded-.*|x-real-ip|forwarded)$/i;
 
 /**
@@ -52,7 +56,7 @@ export function publicWebhookRouter(ctx: AppContext) {
   // originAllowed() is checked on the real call below.
   r.options(
     '/:token',
-    rateLimit({ windowMs: 60_000, max: ctx.config.webhookRateLimitPerMinute, key: (req) => `${req.ip}:${req.params.token?.slice(0, 8)}` }),
+    rateLimit({ windowMs: 60_000, max: ctx.config.webhookRateLimitPerMinute, key: (req) => `${req.ip}:${req.params.token?.slice(0, 8)}`, redis: ctx.rateLimitRedis }),
     ah(async (req, res) => {
       const found = await endpointNode(req.params.token);
       const origin = req.header('origin');
@@ -70,7 +74,7 @@ export function publicWebhookRouter(ctx: AppContext) {
 
   r.all(
     '/:token',
-    rateLimit({ windowMs: 60_000, max: ctx.config.webhookRateLimitPerMinute, key: (req) => `${req.ip}:${req.params.token?.slice(0, 8)}` }),
+    rateLimit({ windowMs: 60_000, max: ctx.config.webhookRateLimitPerMinute, key: (req) => `${req.ip}:${req.params.token?.slice(0, 8)}`, redis: ctx.rateLimitRedis }),
     // Keep the raw bytes: the HMAC must be computed on exactly what was sent.
     // Calls with files (multipart) may be bigger; the others are checked against the normal limit below.
     express.raw({ type: () => true, limit: Math.max(ctx.config.webhookMaxBodyBytes, ctx.config.webhookMaxUploadBytes) }),
@@ -152,9 +156,12 @@ export function publicWebhookRouter(ctx: AppContext) {
           body = text;
         }
       }
-      const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !DROP_HEADERS.test(k)));
+      const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !DROP_HEADERS.test(k) && !isSensitiveHeaderName(k)));
 
-      const idempotencyKey = req.header('idempotency-key')?.slice(0, 200) || null;
+      // RETRY-04: no explicit Idempotency-Key header → dedup on the raw request bytes within a
+      // short window instead of none at all (see lib/dedup.ts). A genuinely new, distinct call
+      // with the same body arriving after the window has elapsed still starts its own run.
+      const idempotencyKey = req.header('idempotency-key')?.slice(0, 200) || fallbackDedupKey(raw, ctx.config.dedupFallbackWindowMs);
       const result = await ctx.executions.start({
         workflow: wf,
         mode: 'published',
@@ -164,6 +171,10 @@ export function publicWebhookRouter(ctx: AppContext) {
         initiatedBy: null,
         idempotencyKey,
       });
+      // AUDIT-02: only a genuinely new execution is recorded, never a deduplicated repeat.
+      if (!result.deduplicated) {
+        await ctx.audit({ actorId: null, action: 'webhook.triggered', resourceType: 'execution', resourceId: result.executionId, metadata: { workflowId: wf.workflowId, nodeId: node.id } });
+      }
       // "Wait and send back the reply": wait for the run, then answer with what its Respond step set.
       if (node.config.responseMode === 'reply') {
         const until = Date.now() + ctx.config.webhookReplyMs;

@@ -223,8 +223,10 @@ export async function runWorkflow(opts: RunWorkflowOptions): Promise<RunResult> 
 
     const config = impl.configSchema.parse(node.config ?? {});
     const policy: RetryPolicy = node.retry ?? def.settings?.defaultRetry ?? { maxAttempts: 1, backoffMs: 0 };
-    const retryAllowed = impl.descriptor.retryable || node.retry !== undefined;
-    const maxAttempts = retryAllowed ? Math.max(1, Math.min(policy.maxAttempts, 10)) : 1;
+    // A node's own `retryable: false` is a safety declaration (e.g. "this sends a message —
+    // retrying would repeat the send"), not a default a saved workflow's `retry` config can
+    // override. Only a node that declares itself retryable gets more than one attempt.
+    const maxAttempts = impl.descriptor.retryable ? Math.max(1, Math.min(policy.maxAttempts, 10)) : 1;
 
     const scopeBase: Omit<ExpressionScope, 'item' | 'itemIndex'> = {
       nodes: firstJson,

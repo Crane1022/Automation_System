@@ -103,6 +103,14 @@ const schema = z.object({
   VERCEL: z.string().optional(),
   RATE_LIMIT_PER_MINUTE: z.coerce.number().int().default(300),
   WEBHOOK_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().default(120),
+  /**
+   * When a webhook/event call carries no Idempotency-Key header (and, for named events, no
+   * discoverable stable event id), retries within this window are deduplicated by payload
+   * content instead of each getting its own execution (see lib/dedup.ts). Short by design:
+   * long enough to absorb a retry storm, short enough that two distinct events with the same
+   * payload shape arriving minutes apart are not merged into one.
+   */
+  DEDUP_FALLBACK_WINDOW_MS: z.coerce.number().int().min(1000).max(5 * 60_000).default(10_000),
 });
 
 export type Config = z.infer<typeof schema>;

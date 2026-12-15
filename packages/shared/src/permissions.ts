@@ -42,23 +42,25 @@ export type Permission =
   /** Create and change AI employees (AI Staff). */
   | 'agent.manage'
   /** Add, change and remove Company Knowledge documents. */
-  | 'knowledge.manage';
+  | 'knowledge.manage'
+  /** View the guest-communication audit log and set/clear a guest's opt-out. */
+  | 'comms.manage';
 
 const MATRIX: Record<Role, Permission[]> = {
   super_admin: [
     'workflow.create', 'workflow.viewAll', 'workflow.manageAll', 'workflow.manageDepartment', 'workflow.publish',
     'execution.viewAll', 'execution.viewDepartment', 'execution.debug',
     'credential.manage', 'integration.manage', 'node.createCustom',
-    'user.manage', 'settings.manage', 'audit.view', 'agent.manage', 'knowledge.manage',
+    'user.manage', 'settings.manage', 'audit.view', 'agent.manage', 'knowledge.manage', 'comms.manage',
   ],
   admin: [
     'workflow.create', 'workflow.viewAll', 'workflow.manageAll', 'workflow.manageDepartment', 'workflow.publish',
-    'execution.viewAll', 'execution.viewDepartment', 'integration.manage', 'audit.view', 'agent.manage', 'knowledge.manage',
+    'execution.viewAll', 'execution.viewDepartment', 'integration.manage', 'audit.view', 'agent.manage', 'knowledge.manage', 'comms.manage',
   ],
   it_admin: [
     'workflow.create', 'workflow.viewAll', 'workflow.manageAll', 'workflow.publish',
     'execution.viewAll', 'execution.viewDepartment', 'execution.debug',
-    'credential.manage', 'integration.manage', 'node.createCustom',
+    'credential.manage', 'integration.manage', 'node.createCustom', 'comms.manage',
   ],
   department_manager: ['workflow.create', 'workflow.manageDepartment', 'workflow.publish', 'execution.viewDepartment'],
   employee: [],

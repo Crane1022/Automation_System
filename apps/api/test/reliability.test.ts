@@ -429,3 +429,104 @@ describe('P1-3: Redis queue reconciliation (no live Redis required)', () => {
     });
   });
 });
+
+/**
+ * Independent-review remediation — Manual Retry must not blindly repeat a side effect (e.g. a
+ * guest message) a failed run's earlier step already completed. Exercised through the real
+ * execution path: a real workflow, run to a genuine failure, then retried through the real
+ * ExecutionService.retry() — not a unit test of the guard in isolation.
+ */
+describe('Retry refuses to repeat a step that already sent a message (unless explicitly confirmed)', () => {
+  function fakeHttp(handler: (req: { url: string }) => { status: number; body: unknown }) {
+    const calls: { url: string }[] = [];
+    return {
+      calls,
+      request: async (req: { url: string }) => {
+        calls.push(req);
+        const { status, body } = handler(req);
+        return { status, statusText: '', headers: {}, body: JSON.stringify(body), url: req.url };
+      },
+    };
+  }
+
+  async function setup() {
+    const verifier: TokenVerifier = { verify: async (t) => ({ uid: t.replace('tok-', ''), email: `${t.replace('tok-', '')}@widebed.com`, name: t, emailVerified: true }) };
+    const repos = createMemoryRepositories();
+    const client = fakeHttp((req) =>
+      req.url.includes('leadconnectorhq.com')
+        ? { status: 200, body: req.url.endsWith('/contacts/upsert') ? { contact: { id: 'c_1' } } : { messageId: 'm_1' } }
+        : { status: 500, body: { ok: false } }, // the second step always fails
+    );
+    const config = loadConfig({ NODE_ENV: 'test', FIREBASE_PROJECT_ID: 't', ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64'), SUPER_ADMIN_EMAILS: 'boss@widebed.com', RATE_LIMIT_PER_MINUTE: '10000' } as any);
+    const ctx = buildContext(config, repos, verifier, { httpOverride: client as any });
+    startProcessing(ctx);
+    const app = createApp(ctx);
+    const as = (uid: string) => ({ Authorization: `Bearer tok-${uid}` });
+    let user = await repos.users.get('boss');
+    if (!user) {
+      await repos.users.create({ uid: 'boss', name: 'Boss', email: 'boss@widebed.com', role: 'super_admin', department: null, status: 'active', createdAt: new Date().toISOString(), lastLoginAt: null });
+      user = (await repos.users.get('boss'))!;
+    }
+    const cred = await ctx.credentials.createApiKey(user, { name: 'GoHighLevel', department: null, headerName: 'Authorization', value: 'Bearer pit-test', allowedDomains: ['services.leadconnectorhq.com'] });
+
+    const wfId = (await request(app).post('/api/workflows').set(as('boss')).send({ name: 'send-then-fail' })).body.workflowId;
+    const definition = {
+      schemaVersion: 1,
+      nodes: [
+        { id: 't', type: 'trigger.manual', name: 'Start', position: { x: 0, y: 0 }, config: {} },
+        { id: 'g', type: 'comm.ghlMessage', name: 'Send', position: { x: 1, y: 0 }, config: { channel: 'WhatsApp', to: 'phone', phone: '0123456789', locationId: 'loc_1', message: 'Hi', category: 'transactional', keepItem: false }, credentialId: cred.credentialId },
+        { id: 'f', type: 'data.httpRequest', name: 'Then fail', position: { x: 2, y: 0 }, config: { method: 'POST', url: 'https://example.com/boom', bodyType: 'json', body: '{}' } },
+      ],
+      connections: [
+        { id: 'c1', source: 't', sourceHandle: 'main', target: 'g', targetHandle: 'main' },
+        { id: 'c2', source: 'g', sourceHandle: 'main', target: 'f', targetHandle: 'main' },
+      ],
+      settings: {},
+    };
+    expect((await request(app).put(`/api/workflows/${wfId}/draft`).set(as('boss')).send({ definition })).status).toBe(200);
+    expect((await request(app).post(`/api/workflows/${wfId}/publish`).set(as('boss'))).status).toBe(200);
+
+    const run = await request(app).post(`/api/workflows/${wfId}/run`).set(as('boss')).send({ mode: 'published', payload: {} });
+    let exec: any;
+    for (let i = 0; i < 150; i++) {
+      exec = (await request(app).get(`/api/executions/${run.body.executionId}`).set(as('boss'))).body;
+      if (['success', 'failed', 'cancelled'].includes(exec.status)) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(exec.status).toBe('failed');
+    const sendCalls = () => client.calls.filter((c) => c.url.endsWith('/conversations/messages')).length;
+    expect(sendCalls()).toBe(1); // the message really did go out once, before the second step failed
+    return { ctx, executionId: exec.executionId as string, sendCalls };
+  }
+
+  it('refuses a blind Retry (409) once a message has already been sent, and never re-sends it', async () => {
+    const { ctx, executionId, sendCalls } = await setup();
+    await expect(ctx.executions.retry(executionId, 'boss')).rejects.toMatchObject({ status: 409, details: { code: 'DUPLICATE_SIDE_EFFECT' } });
+    expect(sendCalls()).toBe(1); // still just the one send from the original run — retry never ran
+  });
+
+  async function settleViaRepos(ctx: ReturnType<typeof buildContext>, id: string) {
+    for (let i = 0; i < 150; i++) {
+      const e = await ctx.repos.executions.get(id);
+      if (e && ['success', 'failed', 'cancelled'].includes(e.status)) return e;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error('run did not finish');
+  }
+
+  it('proceeds (and does re-send) once the caller explicitly confirms it understands the message will repeat', async () => {
+    const { ctx, executionId, sendCalls } = await setup();
+    const result = await ctx.executions.retry(executionId, 'boss', true);
+    expect(result.executionId).not.toBe(executionId);
+    await settleViaRepos(ctx, result.executionId);
+    expect(sendCalls()).toBe(2); // the explicit override did what it says: it ran the step again
+  });
+
+  it('resume (which skips the already-finished step) is unaffected — it never needs the override', async () => {
+    const { ctx, executionId, sendCalls } = await setup();
+    const result = await ctx.executions.resume(executionId, 'boss');
+    expect(result.executionId).not.toBe(executionId);
+    await settleViaRepos(ctx, result.executionId);
+    expect(sendCalls()).toBe(1); // resume does not repeat the step that already sent the message
+  });
+});

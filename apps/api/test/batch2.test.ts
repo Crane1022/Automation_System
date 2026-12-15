@@ -46,8 +46,10 @@ function fakeHttp(answer: (req: SafeHttpRequest) => { status?: number; body: unk
   };
 }
 const key = (value: string, allowedDomains: string[]): ApiKeyAccess => ({ name: 'Key', headerName: 'Authorization', value, allowedDomains });
+/** No opt-outs on file — every send is allowed. */
+const allowAllComms = { checkConsent: async () => ({ allowed: true }), logCommunication: async () => {} };
 const run = (definition: WorkflowDefinition, items: Item[], services: Partial<NodeServices>) =>
-  runWorkflow({ executionId: 'e1', workflowId: 'w1', definition, registry, services: { http: fakeHttp(() => ({ body: {} })), ...services } as NodeServices, triggerItems: items });
+  runWorkflow({ executionId: 'e1', workflowId: 'w1', definition, registry, services: { http: fakeHttp(() => ({ body: {} })), comms: allowAllComms, ...services } as NodeServices, triggerItems: items });
 
 describe('WhatsApp / SMS (GoHighLevel)', () => {
   it('turns phone numbers into +60 numbers', () => {

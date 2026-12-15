@@ -1,3 +1,4 @@
+import vm from 'node:vm';
 import { DEFAULT_AGENT_ID, canRunWorkflow, memorySecretProblem, type AppUser } from '@widebed/shared';
 import { evaluateCondition, type FirestoreOp } from '@widebed/nodes';
 import type { AgentTool } from './agent.js';
@@ -154,6 +155,62 @@ export function pmsTools(credentials: CredentialService, credentialId: string, d
       async run(input) {
         const doc = await (await access()).get(String(input?.path ?? ''));
         return doc ? { id: doc.id, ...doc.data } : 'Not found.';
+      },
+    },
+  ];
+}
+
+/* ---------------------------------------------------------------- calculator */
+
+const CODE_TIMEOUT_MS = 1000;
+const MAX_CODE_CHARS = 4000;
+const MAX_RESULT_CHARS = 20_000;
+
+/**
+ * Runs AI-written JavaScript with none of Node's globals (no `require`, `process`, `fetch`,
+ * timers, filesystem) and `eval`/`new Function(...)` disabled inside the sandbox too — the one
+ * way an AI employee can compute something no Skill covers, without widening what it can touch:
+ * it can only transform data it is handed, never reach for anything new. `vm` is not a hard
+ * security boundary (Node's own docs: "do not use it to run untrusted code") — this blocks the
+ * common escape routes (code-from-strings, Node globals) as defense in depth against a tool
+ * result that tries to prompt-inject the AI into writing something it shouldn't, not as a
+ * guarantee against a determined, deliberately malicious script.
+ */
+function runSandboxedCode(code: string, data: unknown): unknown {
+  let input: unknown;
+  try {
+    input = data === undefined ? null : JSON.parse(JSON.stringify(data));
+  } catch {
+    throw new Error('`input` must be plain data (no functions, no circular references).');
+  }
+  const sandbox: { input: unknown; result: unknown } = { input, result: undefined };
+  const context = vm.createContext(sandbox, { codeGeneration: { strings: false, wasm: false } });
+  try {
+    new vm.Script(code).runInContext(context, { timeout: CODE_TIMEOUT_MS });
+  } catch (err) {
+    throw new Error(`Code error: ${(err as Error).message}`.slice(0, 500));
+  }
+  if (sandbox.result === undefined) throw new Error('The code ran but never set `result`.');
+  const json = JSON.stringify(sandbox.result);
+  if (json === undefined) throw new Error('`result` is not plain data (e.g. a function) — make it a number, string, array or object.');
+  if (json.length > MAX_RESULT_CHARS) throw new Error('`result` is too large — compute a summary instead of returning everything.');
+  return JSON.parse(json);
+}
+
+export function codeTools(): AgentTool[] {
+  return [
+    {
+      name: 'run_calculation',
+      description:
+        'Runs a short JavaScript snippet to compute or reshape data you already have from another tool — totals, grouping, sorting, date math, percentages — for anything a PMS or Skill result needs ' +
+        'crunching to answer exactly. It has NO network, filesystem or outside access and cannot look anything up or take any action: only calculate over the "input" you give it. Set a variable called `result` to the answer.',
+      input: '{ "input": { "payments": [{ "amount": 500 }, { "amount": 1350 }] }, "code": "result = input.payments.reduce((sum, p) => sum + p.amount, 0);" }',
+      label: () => 'Running a quick calculation',
+      target: 'Calculator',
+      async run(rawInput) {
+        const code = String((rawInput as any)?.code ?? '').slice(0, MAX_CODE_CHARS);
+        if (!code.trim()) throw new Error('No code to run. Set `code` to a short JavaScript snippet that sets `result`.');
+        return runSandboxedCode(code, (rawInput as any)?.input);
       },
     },
   ];

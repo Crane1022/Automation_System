@@ -36,8 +36,11 @@ interface ServiceAccount {
 
 type FetchJson = (url: string, init: { method: string; headers?: Record<string, string>; body?: string }) => Promise<{ status: number; json: any }>;
 
+/** Bounded like every other external call in this service (AI client, Skills) — Google's token/Gmail endpoints are normally fast, but an unbounded fetch is an unbounded fetch. */
+const FETCH_JSON_TIMEOUT_MS = 15_000;
+
 const defaultFetchJson: FetchJson = async (url, init) => {
-  const res = await fetch(url, init);
+  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(FETCH_JSON_TIMEOUT_MS) });
   return { status: res.status, json: await res.json().catch(() => ({})) };
 };
 
@@ -597,7 +600,10 @@ export class CredentialService {
           6: 'A document with this ID already exists (Firebase Create never overwrites — use Firebase Update)',
           7: 'The service account is not allowed to do this in that project (check its IAM role)',
         };
-        const detail = friendly[code] ?? err?.details ?? err?.message ?? String(err);
+        // err.message is the fuller text for a gRPC/Firestore error (e.g. the "create this index" link for a missing
+        // index); err.details can be present but empty, which must not win over a more useful message.
+        const blank = (v: unknown) => typeof v !== 'string' || !v.trim();
+        const detail = friendly[code] ?? (blank(err?.message) ? undefined : err.message) ?? (blank(err?.details) ? undefined : err.details) ?? String(err);
         throw new NodeError(`Firestore: ${detail}`, { code: `FIRESTORE_${code ?? 'ERROR'}`, retryable });
       }
     };

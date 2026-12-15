@@ -13,7 +13,7 @@ export function publicFilesRouter(ctx: AppContext) {
   const r = Router();
   r.get(
     '/:fileId',
-    rateLimit({ windowMs: 60_000, max: Math.max(60, ctx.config.webhookRateLimitPerMinute * 2), key: (req) => `file:${req.ip}` }),
+    rateLimit({ windowMs: 60_000, max: Math.max(60, ctx.config.webhookRateLimitPerMinute * 2), key: (req) => `file:${req.ip}`, redis: ctx.rateLimitRedis }),
     ah(async (req, res) => {
       const f = await ctx.files.read(String(req.params.fileId));
       if (!f) return res.status(404).json({ error: 'This file does not exist or has expired.' });

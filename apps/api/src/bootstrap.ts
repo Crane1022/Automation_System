@@ -1,3 +1,4 @@
+import { Redis } from 'ioredis';
 import { createDefaultRegistry, createSafeHttpClient } from '@widebed/nodes';
 import type { AppContext } from './context.js';
 import type { Config } from './config.js';
@@ -12,15 +13,18 @@ import { ExecutionService } from './services/execution-service.js';
 import { WebhookService } from './services/webhook-service.js';
 import { FileService } from './services/file-service.js';
 import { CredentialService, type CredentialServiceOptions } from './services/credential-service.js';
+import { CommsComplianceService } from './services/comms-compliance.js';
 import { createCodeSandbox } from './services/code-sandbox.js';
 import { createAuditLogger } from './services/audit.js';
 import { AssistantService } from './assistant/service.js';
+import { GroupChatService } from './assistant/group-chat.js';
 import { SystemService } from './services/system-service.js';
 import { AI_SCHEDULE_PREFIX, AgentTaskService } from './assistant/tasks.js';
 import { NotificationService } from './services/notifications.js';
 import { ApprovalService } from './assistant/approvals.js';
 import { BrowserSessions, playwrightLauncher, type BrowserLauncher } from './assistant/browser.js';
 import { SkillRegistry, registerBuiltInSkills } from './assistant/skills.js';
+import { MOCHI_HELP_GUIDES, MochiService } from './services/mochi.js';
 import { newId, nowIso } from './lib/ids.js';
 
 export interface BuildOptions {
@@ -33,6 +37,8 @@ export interface BuildOptions {
   assistantWorkflowWait?: { waitMs?: number; pollMs?: number };
   /** Tests: wait before an AI task is retried automatically. */
   agentRetryDelayMs?: number;
+  /** Test hook: a fake SafeHttpClient instead of the real one (e.g. to assert on outbound calls without a network). */
+  httpOverride?: import('@widebed/nodes').SafeHttpClient;
 }
 
 /**
@@ -47,18 +53,24 @@ export function buildContext(config: Config, repos: Repositories, verifier: Toke
   const connection = redis ? { url: redis.url, maxRetriesPerRequest: null } : null;
 
   const bus = redis ? createRedisEventBus(redis.url) : createLocalEventBus();
+  // Shared by the rate limiter so request counts hold across scaled-out instances — the same
+  // Redis already required for the queue/event bus, not a new infrastructure dependency.
+  const rateLimitRedis = redis ? new Redis(redis.url, { maxRetriesPerRequest: null }) : null;
+  rateLimitRedis?.on('error', (err) => console.error('[redis] rate-limit connection error', err.message));
   const queue = connection
     ? new BullExecutionQueue(connection, config.EXECUTION_CONCURRENCY, config.MAX_QUEUE_LENGTH)
     : new InProcessQueue(config.EXECUTION_CONCURRENCY, config.MAX_QUEUE_LENGTH);
   const scheduler = connection ? new BullScheduler(connection) : new InProcessScheduler();
 
-  const http = createSafeHttpClient({
-    allowPrivateNetworks: config.HTTP_ALLOW_PRIVATE_NETWORKS,
-    allowedPrivateHosts: config.HTTP_ALLOWED_PRIVATE_HOSTS,
-    maxResponseBytes: config.HTTP_MAX_RESPONSE_BYTES,
-    maxRedirects: 5,
-    defaultTimeoutMs: 15000,
-  });
+  const http =
+    opts.httpOverride ??
+    createSafeHttpClient({
+      allowPrivateNetworks: config.HTTP_ALLOW_PRIVATE_NETWORKS,
+      allowedPrivateHosts: config.HTTP_ALLOWED_PRIVATE_HOSTS,
+      maxResponseBytes: config.HTTP_MAX_RESPONSE_BYTES,
+      maxRedirects: 5,
+      defaultTimeoutMs: 15000,
+    });
   const credentials = new CredentialService({
     repos,
     box,
@@ -69,6 +81,8 @@ export function buildContext(config: Config, repos: Repositories, verifier: Toke
     ...opts.credentialOverrides,
   });
   const files = new FileService(repos, { publicBaseUrl: config.PUBLIC_BASE_URL, retentionDays: config.FILE_RETENTION_DAYS });
+  const audit = createAuditLogger(repos.audit);
+  const comms = new CommsComplianceService(repos);
   const executions = new ExecutionService({
     repos,
     files,
@@ -77,16 +91,18 @@ export function buildContext(config: Config, repos: Repositories, verifier: Toke
     queue,
     http,
     credentials,
+    comms,
     runCode: createCodeSandbox({ memoryMb: config.CODE_MAX_MEMORY_MB, timezone: config.CODE_TIMEZONE }),
     timeoutMs: config.EXECUTION_TIMEOUT_MS,
     waitMaxMs: config.WAIT_MAX_MS,
     publicBaseUrl: config.PUBLIC_BASE_URL,
+    audit,
   });
 
   const browser = config.ASSISTANT_BROWSER ? new BrowserSessions(opts.browserLauncher ?? playwrightLauncher(), config.ASSISTANT_FILES_DIR) : null;
-  const audit = createAuditLogger(repos.audit);
   const skills = registerBuiltInSkills(new SkillRegistry());
-  const assistant = new AssistantService({ repos, credentials, executions, browser, registry, skills, audit, workflowWait: opts.assistantWorkflowWait });
+  const assistant = new AssistantService({ repos, credentials, executions, browser, registry, skills, audit, http, comms, workflowWait: opts.assistantWorkflowWait });
+  const groupChats = new GroupChatService(repos, assistant.agents, assistant);
   // AI Agent workflow steps run the assistant as the workflow's owner.
   executions.setAgentRunner(async (exec, req) => {
     const wf = await repos.workflows.get(exec.workflowId);
@@ -129,27 +145,36 @@ export function buildContext(config: Config, repos: Repositories, verifier: Toke
   const system = new SystemService({ repos, credentials, publicBaseUrl: config.PUBLIC_BASE_URL, webBaseUrl: config.CORS_ORIGINS[0] });
   const approvals = new ApprovalService({ repos, agents: assistant.agents, notifications, settings: () => system.settings() });
   assistant.useApprovals(approvals);
+  groupChats.useApprovals(approvals);
   const agentTasks = new AgentTaskService({ repos, assistant, queue: agentQueue, scheduler, bus, notifications, approvals, audit, timeoutMs: config.AI_TASK_TIMEOUT_MS, retryDelayMs: opts.agentRetryDelayMs });
 
   executions.onFailure((id) => system.onRunFailed(id));
+
+  const mochi = new MochiService(repos, credentials, assistant.knowledge, assistant, audit);
+  // Idempotent (matched by title) — safe to run on every boot; failures are logged, never fatal.
+  void assistant.knowledge.seedIfMissing(MOCHI_HELP_GUIDES).catch((err) => console.error('[mochi] seeding help guides failed', (err as Error).message));
 
   return {
     repos,
     registry,
     executions,
     assistant,
+    groupChats,
     agentTasks,
     skills,
     notifications,
     approvals,
     knowledge: assistant.knowledge,
+    mochi,
     system,
     browser,
     webhooks: new WebhookService(repos, registry, box, config.PUBLIC_BASE_URL),
     files,
     credentials,
+    comms,
     scheduler,
     bus,
+    rateLimitRedis,
     audit,
     verifier,
     directory: opts.directory ?? null,
@@ -171,12 +196,14 @@ export function buildContext(config: Config, repos: Repositories, verifier: Toke
       webhookWaitMs: config.VERCEL && !config.REDIS_URL ? config.WEBHOOK_WAIT_SECONDS * 1000 : 0,
       webhookReplyMs: config.WEBHOOK_REPLY_SECONDS * 1000,
       codeMaxMemoryMb: config.CODE_MAX_MEMORY_MB,
+      dedupFallbackWindowMs: config.DEDUP_FALLBACK_WINDOW_MS,
     },
     startedAt: Date.now(),
     async shutdown() {
       executions.stopWorker();
       await Promise.allSettled([queue.close(), agentQueue.close(), scheduler.close(), browser?.shutdown()]);
       await bus.close();
+      await rateLimitRedis?.quit().catch(() => undefined);
     },
   };
 }

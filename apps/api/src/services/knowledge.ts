@@ -126,6 +126,43 @@ export class KnowledgeService {
   }
 
   /**
+   * Creates the built-in Mochi help guides on first run (folder "mochi-help", visible to
+   * everyone). Idempotent by title, so re-running at every startup never duplicates them and an
+   * admin who has since edited one is left alone — matched by title, not overwritten by content.
+   * The guide text itself lives in `MOCHI_HELP_GUIDES` (services/mochi.ts), a plain TS file in the
+   * repo, so it is reviewed and versioned like any other code even though it is stored here.
+   */
+  async seedIfMissing(guides: { title: string; text: string }[]): Promise<void> {
+    const existing = new Set((await this.allDocs()).filter((d) => d.folder === 'mochi-help').map((d) => d.title));
+    const now = nowIso();
+    for (const g of guides) {
+      if (existing.has(g.title)) continue;
+      const docId = newId('kdoc');
+      const chunks = this.pieces(docId, g.title, g.text);
+      const doc: KnowledgeDoc = {
+        docId,
+        title: g.title,
+        folder: 'mochi-help',
+        source: 'typed',
+        fileName: null,
+        fileKind: null,
+        audience: { everyone: true, departments: [], roles: [] },
+        agentIds: [],
+        chars: g.text.length,
+        chunkCount: chunks.length,
+        preview: g.text.slice(0, 300),
+        createdBy: 'system',
+        createdByName: 'Mochi setup',
+        createdAt: now,
+        updatedAt: now,
+        updatedBy: 'system',
+      };
+      await this.repos.knowledge.create(doc, chunks);
+    }
+    this.cache = null;
+  }
+
+  /**
    * Finds the best matching pieces the person (and, if given, the AI employee) may read.
    * Keyword search with BM25-style scoring: rare words count more, long pieces less.
    */

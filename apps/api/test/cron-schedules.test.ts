@@ -124,4 +124,16 @@ describe('/cron/run-schedules', () => {
     const off = await runDueSchedules(ctx, { now: later + 60_000, catchUpMs: 3 * 3_600_000, waitMs: 0 });
     expect(off.runs.filter((r) => r.workflowId === id)).toHaveLength(0);
   });
+
+  it('records one audit entry per genuinely new schedule-triggered execution, never for an already-started occurrence (AUDIT-02)', async () => {
+    const id = await activeWorkflow('every-minute-audit', { mode: 'interval', every: 1, unit: 'minutes' });
+    const later = Date.now() + 2 * 60_000;
+    const before = (await repos.audit.list(1000)).items.filter((a: any) => a.action === 'schedule.triggered' && a.metadata?.workflowId === id).length;
+
+    await runDueSchedules(ctx, { now: later, catchUpMs: 3 * 3_600_000, waitMs: 5000, pollMs: 20 });
+    await runDueSchedules(ctx, { now: later, catchUpMs: 3 * 3_600_000, waitMs: 5000, pollMs: 20 }); // same occurrence again: already started
+
+    const after = (await repos.audit.list(1000)).items.filter((a: any) => a.action === 'schedule.triggered' && a.metadata?.workflowId === id).length;
+    expect(after).toBe(before + 1);
+  });
 });

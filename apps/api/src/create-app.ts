@@ -12,11 +12,14 @@ import { publicFilesRouter } from './routes/files-public.js';
 import { publicEventsRouter } from './routes/events-public.js';
 import { cronRouter } from './routes/cron-public.js';
 import { credentialsRouter, oauthRouter } from './routes/credentials.js';
+import { commsRouter } from './routes/comms.js';
 import { templatesRouter } from './routes/templates.js';
 import { assistantRouter } from './routes/assistant.js';
+import { groupChatsRouter } from './routes/group-chats.js';
 import { agentsRouter } from './routes/agents.js';
 import { approvalsRouter } from './routes/approvals.js';
 import { knowledgeRouter } from './routes/knowledge.js';
+import { mochiRouter } from './routes/mochi.js';
 import { performanceRouter } from './routes/performance.js';
 import { skillsRouter } from './routes/skills.js';
 import { agentProjectsRouter, agentResponsibilitiesRouter, agentSchedulesRouter, agentTasksRouter, notificationsRouter } from './routes/agent-tasks.js';
@@ -62,7 +65,7 @@ export function createApp(ctx: AppContext) {
       maxAge: 600,
     }),
   );
-  api.use(rateLimit({ windowMs: 60_000, max: ctx.config.rateLimitPerMinute }));
+  api.use(rateLimit({ windowMs: 60_000, max: ctx.config.rateLimitPerMinute, redis: ctx.rateLimitRedis }));
   api.use(express.json({ limit: '2mb' }));
   api.use(authenticate);
   api.use('/me', meRouter(ctx));
@@ -73,6 +76,7 @@ export function createApp(ctx: AppContext) {
   api.use('/people', peopleRouter(ctx));
   api.use('/templates', templatesRouter(ctx));
   api.use('/assistant', assistantRouter(ctx));
+  api.use('/group-chats', groupChatsRouter(ctx));
   api.use('/agents', agentsRouter(ctx));
   api.use('/agent-tasks', agentTasksRouter(ctx));
   api.use('/agent-schedules', agentSchedulesRouter(ctx));
@@ -81,11 +85,13 @@ export function createApp(ctx: AppContext) {
   api.use('/approvals', approvalsRouter(ctx));
   api.use('/agent-projects', agentProjectsRouter(ctx));
   api.use('/knowledge', knowledgeRouter(ctx));
+  api.use('/mochi', mochiRouter(ctx));
   api.use('/skills', skillsRouter(ctx));
   api.use('/ai-performance', performanceRouter(ctx));
   api.use('/executions', executionsRouter(ctx));
   api.use('/node-types', nodeTypesRouter(ctx));
   api.use('/credentials', credentialsRouter(ctx));
+  api.use('/comms', commsRouter(ctx));
   api.use('/schedules', schedulesRouter(ctx));
   api.use('/dashboard', dashboardRouter(ctx));
   api.use('/system', systemRouter(ctx));

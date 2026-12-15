@@ -10,6 +10,7 @@ import {
   LayoutTemplate,
   LogOut,
   Menu,
+  MessageSquare,
   Moon,
   Plug,
   Settings,
@@ -17,14 +18,13 @@ import {
   Users,
   Workflow,
   History,
-  Construction,
 } from '@lucide/vue';
 import { useAuthStore } from '@/stores/auth';
 import { useTheme } from '@/lib/theme';
 import { roleLabels } from '@/lib/format';
 import NotificationBell from '@/components/NotificationBell.vue';
+import MochiLauncher from '@/components/MochiLauncher.vue';
 import UnderConstruction from '@/components/ui/UnderConstruction.vue';
-import Modal from '@/components/ui/Modal.vue';
 import { stopNotifications } from '@/lib/notifications';
 
 const auth = useAuthStore();
@@ -32,7 +32,6 @@ const route = useRoute();
 const router = useRouter();
 const { isDark, toggle } = useTheme();
 const mobileOpen = ref(false);
-const aiTeamOpen = ref(false);
 
 interface NavItem { to: string; label: string; icon: unknown; phase?: number }
 interface NavGroup { key: string; label: string; items: NavItem[] }
@@ -48,6 +47,14 @@ const groups = computed<NavGroup[]>(() =>
         { to: '/executions', label: 'Executions', icon: Activity },
         { to: '/schedules', label: 'Schedules', icon: CalendarClock },
         { to: '/templates', label: 'Templates', icon: LayoutTemplate },
+      ],
+    },
+    {
+      key: 'ai',
+      label: 'AI workspace',
+      items: [
+        { to: '/ai-group', label: 'AI Group Chat', icon: MessageSquare },
+        ...(auth.can('agent.manage') ? [{ to: '/ai-staff', label: 'AI Employees', icon: Users }] : []),
       ],
     },
     {
@@ -145,16 +152,6 @@ async function logout() {
             </RouterLink>
           </div>
         </div>
-        <!-- AI Team: only the title. Its pages are hidden until they are ready. -->
-        <button
-          class="mt-4 w-full h-8 px-2.5 flex items-center gap-2 rounded-md text-[11px] text-subtle hover:bg-surface-2 hover:text-muted transition-colors"
-          title="Under construction — do not use"
-          data-no-loading
-          @click="aiTeamOpen = true"
-        >
-          <span class="flex-1 text-left">AI Team</span>
-          <span class="inline-flex items-center gap-1 h-4 px-1.5 rounded bg-[#3a2a0c] text-[#f2b84b] text-[10px] font-medium"><Construction class="size-3" />Soon</span>
-        </button>
       </nav>
       <div class="p-3 border-t border-line">
         <div class="flex items-center gap-2.5">
@@ -170,10 +167,6 @@ async function logout() {
         </div>
       </div>
     </aside>
-    <Modal v-if="aiTeamOpen" title="AI Team" width="860px" @close="aiTeamOpen = false">
-      <UnderConstruction />
-      <template #footer><button class="btn-primary" data-no-loading @click="aiTeamOpen = false">Got it</button></template>
-    </Modal>
     <div v-if="mobileOpen" class="fixed inset-0 z-30 bg-black/30 lg:hidden" @click="mobileOpen = false" />
 
     <!-- Main -->
@@ -194,5 +187,6 @@ async function logout() {
         </RouterView>
       </main>
     </div>
+    <MochiLauncher />
   </div>
 </template>

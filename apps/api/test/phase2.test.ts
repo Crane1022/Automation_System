@@ -147,6 +147,20 @@ describe('credentials', () => {
     expect(exec2.steps[1].error.code).toBe('COLLECTION_FORBIDDEN');
   });
 
+  it('a Firestore error keeps its real message even when .details is empty (missing-index errors)', async () => {
+    const res = await request(app).post('/api/credentials/firebase').set(as('it')).send({ name: 'idx', serviceAccountJson: SA, allowedCollections: ['__missing_index__'] });
+    const def: WorkflowDefinition = {
+      schemaVersion: 1,
+      nodes: [n('t', 'trigger.manual'), n('r', 'data.firebaseRead', { mode: 'query', collection: '__missing_index__', where: [{ field: 'a', op: '==', value: 'b' }] }, { credentialId: res.body.credentialId })],
+      connections: [e('t', 'r')],
+    };
+    const { id } = await workflow('it', def, 'idx');
+    const exec = await waitFor((await request(app).post(`/api/workflows/${id}/run`).set(as('it')).send({ mode: 'draft' })).body.executionId);
+    expect(exec.status).toBe('failed');
+    expect(exec.steps[1].error.code).toBe('FIRESTORE_9');
+    expect(exec.steps[1].error.message).toContain('You can create it here:');
+  });
+
   it('blocks writes on read-only connections and use by other departments', async () => {
     const def: WorkflowDefinition = { schemaVersion: 1, nodes: [n('t', 'trigger.manual'), n('d', 'data.firebaseDelete', { collection: 'bookings', docId: 'B-1' }, { credentialId: roId })], connections: [e('t', 'd')] };
     const { id } = await workflow('boss', def, 'ro');
@@ -367,6 +381,24 @@ describe('HTTP Event Trigger', () => {
     expect((await send()).status).toBe(401);
   });
 
+  it('booking.created / modified / cancelled validate a field only when it is actually sent (Milestone 4)', async () => {
+    const src = await request(app).post('/api/credentials/event-source').set(as('it')).send({ name: 'PMS 2' });
+    const key = src.body.key;
+
+    // No required fields: a free-form body (same as any other event name) is still accepted.
+    const free = await request(app).post('/events/booking.created').set('Authorization', `Bearer ${key}`).send({ bookingId: 'B-1', nights: 2 });
+    expect(free.status).toBe(202);
+
+    // A field this schema knows about, sent with the wrong type, is rejected with a clear 400.
+    const badType = await request(app).post('/events/booking.created').set('Authorization', `Bearer ${key}`).send({ arrival: 12345 });
+    expect(badType.status).toBe(400);
+    expect(badType.body.issues[0]).toMatchObject({ path: 'arrival' });
+
+    // A well-typed payload, including the cancelled-only extra fields, passes.
+    const ok = await request(app).post('/events/booking.cancelled').set('Authorization', `Bearer ${key}`).send({ bookingNo: 'B-2', status: 'cancelled', cancelledAt: '2026-12-10T00:00:00Z', reason: 'Guest request' });
+    expect(ok.status).toBe(202);
+  });
+
   it('a department-scoped source key only starts that department’s workflows (Phase 0 P1 fix)', async () => {
     const src = await request(app).post('/api/credentials/event-source').set(as('it')).send({ name: 'Sales PMS' });
     const key = src.body.key;
@@ -384,5 +416,52 @@ describe('HTTP Event Trigger', () => {
     expect(res.status).toBe(202);
     expect(res.body.started).toHaveLength(1);
     expect(res.body.started[0].workflowId).toBe(salesWf.id); // Ops's workflow must not start, even though it also listens for this event
+  });
+
+  it('falls back to a short content-hash dedup window when no Idempotency-Key header or stable id is sent (RETRY-04)', async () => {
+    const src = await request(app).post('/api/credentials/event-source').set(as('it')).send({ name: 'No-header source' });
+    const key = src.body.key;
+    const def: WorkflowDefinition = { schemaVersion: 1, nodes: [n('ev', 'trigger.event', { eventName: 'fallback.dedup' })], connections: [] };
+    const wf = await workflow('boss', def, 'fallback dedup listener');
+    await request(app).post(`/api/workflows/${wf.id}/publish`).set(as('boss'));
+    await request(app).post(`/api/workflows/${wf.id}/activate`).set(as('boss'));
+
+    // Same payload, no header at all: the second call must be deduplicated, not start a second execution.
+    const payload = { amount: 42 };
+    const send = () => request(app).post('/events/fallback.dedup').set('Authorization', `Bearer ${key}`).send(payload);
+    const a = await send();
+    const b = await send();
+    expect(a.status).toBe(202);
+    expect(a.body.started[0].deduplicated).toBe(false);
+    expect(b.body.started[0].executionId).toBe(a.body.started[0].executionId);
+    expect(b.body.started[0].deduplicated).toBe(true);
+
+    // A genuinely different payload, still with no header, must NOT be folded into the same execution.
+    const c = await request(app).post('/events/fallback.dedup').set('Authorization', `Bearer ${key}`).send({ amount: 99 });
+    expect(c.body.started[0].executionId).not.toBe(a.body.started[0].executionId);
+    expect(c.body.started[0].deduplicated).toBe(false);
+
+    // A stable id field in the body (no header) is preferred over the content hash: two payloads
+    // that differ only in a field other than the id still dedup on that id.
+    const d = await request(app).post('/events/fallback.dedup').set('Authorization', `Bearer ${key}`).send({ eventId: 'evt-1', amount: 1 });
+    const e2 = await request(app).post('/events/fallback.dedup').set('Authorization', `Bearer ${key}`).send({ eventId: 'evt-1', amount: 2 });
+    expect(e2.body.started[0].executionId).toBe(d.body.started[0].executionId);
+    expect(e2.body.started[0].deduplicated).toBe(true);
+  });
+
+  it('writes one audit entry per genuinely new event-triggered execution, never for a deduplicated repeat (AUDIT-02)', async () => {
+    const src = await request(app).post('/api/credentials/event-source').set(as('it')).send({ name: 'Audit source' });
+    const key = src.body.key;
+    const def: WorkflowDefinition = { schemaVersion: 1, nodes: [n('ev', 'trigger.event', { eventName: 'audit.check' })], connections: [] };
+    const wf = await workflow('boss', def, 'audit listener');
+    await request(app).post(`/api/workflows/${wf.id}/publish`).set(as('boss'));
+    await request(app).post(`/api/workflows/${wf.id}/activate`).set(as('boss'));
+
+    const before = (await repos.audit.list(1000)).items.filter((a: any) => a.action === 'event.triggered' && a.resourceId).length;
+    const send = () => request(app).post('/events/audit.check').set('Authorization', `Bearer ${key}`).set('Idempotency-Key', 'audit-1').send({});
+    await send();
+    await send(); // same key: deduplicated, must not add a second audit entry
+    const after = (await repos.audit.list(1000)).items.filter((a: any) => a.action === 'event.triggered').length;
+    expect(after).toBe(before + 1);
   });
 });

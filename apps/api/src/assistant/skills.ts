@@ -1,8 +1,8 @@
 import { z } from 'zod';
-import type { NodeRegistry } from '@widebed/nodes';
-import { parseAiJson } from '@widebed/nodes';
+import type { MessagingComplianceServices, NodeRegistry, SafeHttpClient } from '@widebed/nodes';
+import { parseAiJson, sendGhlMessage } from '@widebed/nodes';
 import { validateWorkflow } from '@widebed/engine';
-import { addDays, hostAllowed, todayInfo, type AgentTools, type AppUser, type RiskLevel, type SkillCategory, type SkillSummary, type Workflow, type WorkflowDefinition } from '@widebed/shared';
+import { addDays, todayInfo, type AgentTools, type AppUser, type RiskLevel, type SkillCategory, type SkillSummary, type StickyNote, type ValidationIssue, type Workflow, type WorkflowDefinition } from '@widebed/shared';
 import type { Repositories } from '../repositories/types.js';
 import type { CredentialService } from '../services/credential-service.js';
 import type { AuditFn } from '../services/audit.js';
@@ -39,6 +39,11 @@ export interface SkillContext {
   /** Where "Send Guest Reminder" sends through (Credentials → API key / token), or null if not set up. */
   messagingCredentialId: string | null;
   audit: AuditFn;
+  /** SSRF-guarded HTTP client (Milestone 1.2 / COMMS-02) — every Skill that calls an external
+   * provider must use this instead of a raw `fetch`. */
+  http: SafeHttpClient;
+  /** Guest-messaging opt-out enforcement and communication audit (Milestone 3.3/3.4). */
+  comms: MessagingComplianceServices;
 }
 
 function mustPms(ctx: SkillContext): string {
@@ -223,46 +228,51 @@ export const findMissingCheckinInstructions: Skill<{ withinDays?: number }, { co
   },
 };
 
-export const sendGuestReminder: Skill<{ phone: string; guestName?: string; message: string }, { sent: boolean; contactId: string | null }> = {
+export const sendGuestReminder: Skill<{ phone: string; guestName?: string; message: string; channel?: 'WhatsApp' | 'SMS' }, { sent: boolean; contactId: string | null; reason?: string }> = {
   id: 'send_guest_reminder',
   name: 'Send Guest Reminder',
-  description: 'Sends a WhatsApp or SMS reminder to one guest through GoHighLevel (the connection set in AI Settings).',
+  description: 'Sends a WhatsApp or SMS reminder to one guest through GoHighLevel (the connection set in AI Settings). Never sent to a guest who has opted out.',
   category: 'guest-communication',
   version: 1,
   status: 'active',
-  input: z.object({ phone: z.string().min(5), guestName: z.string().max(120).optional(), message: z.string().min(1).max(1000) }),
+  input: z.object({ phone: z.string().min(5), guestName: z.string().max(120).optional(), message: z.string().min(1).max(1000), channel: z.enum(['WhatsApp', 'SMS']).optional() }),
   inputExample: '{ "phone": "+60123456789", "guestName": "Jane Tan", "message": "Hi Jane, your check-in instructions for Unit A-12..." }',
-  output: z.object({ sent: z.boolean(), contactId: z.string().nullable() }),
+  output: z.object({ sent: z.boolean(), contactId: z.string().nullable(), reason: z.string().optional() }),
   requiredCapabilities: ['messaging'],
   risk: 3,
   approvalLabel: (i) => `Send a WhatsApp/SMS message to ${i.guestName ?? i.phone}: “${i.message.slice(0, 200)}”`,
   label: (i) => `Sending a message to ${i.guestName ?? i.phone}`,
   target: 'Guest messaging',
   timeoutMs: 20_000,
+  // COMMS-02: this used to call GoHighLevel directly with a raw, untracked `fetch()` — its own
+  // phone handling, its own error parsing, and none of the SSRF/host-allowlist guarantees the
+  // workflow-node path has. It now shares `sendGhlMessage` (packages/nodes/src/nodes/messaging.ts)
+  // with the `comm.ghlMessage` node, over the same SSRF-guarded `ctx.http` every HTTP Request node
+  // uses — one implementation, one set of guarantees, for both execution paths.
   async run(ctx, input, tool) {
     if (!ctx.messagingCredentialId) throw new Error('Guest messaging is not set up. An admin can choose a connection in AI Settings.');
+    const channel = input.channel ?? 'WhatsApp';
+    // Milestone 3.3: the same opt-out check the comm.ghlMessage workflow node uses, so a guest
+    // who opted out is protected whether an AI employee or a workflow is the one messaging them.
+    const check = await ctx.comms.checkConsent(input.phone, channel, 'transactional');
+    if (!check.allowed) {
+      await ctx.comms.logCommunication({ recipient: input.phone, channel, category: 'transactional', status: 'blocked_optout', source: { kind: 'skill', name: 'send_guest_reminder' } });
+      return { sent: false, contactId: null, reason: check.reason ?? 'This guest has opted out' };
+    }
     const key = await ctx.credentials.apiKey(ctx.messagingCredentialId, ctx.department);
-    const host = 'services.leadconnectorhq.com';
-    if (!hostAllowed(host, key.allowedDomains)) throw new Error(`The “${key.name}” connection may not be sent to ${host}. Add it in Credentials.`);
-    const phone = input.phone.trim();
-    const headers = { [key.headerName]: key.value, Version: '2021-07-28', 'content-type': 'application/json', accept: 'application/json' } as Record<string, string>;
-    // The timeout wrapper around this Skill only abandons the promise — passing the same signal
-    // to fetch() makes a timeout/cancel actually stop the HTTP request, so "it failed" (reported
-    // to the approver) can never diverge from "GoHighLevel still delivered it".
-    const upsert = await fetch(`https://${host}/contacts/upsert`, { method: 'POST', headers, body: JSON.stringify({ phone, ...(input.guestName ? { name: input.guestName } : {}) }), signal: tool.signal });
-    const upsertBody: any = await upsert.json().catch(() => ({}));
-    if (!upsert.ok) throw new Error(`GoHighLevel: ${upsertBody?.message ?? `HTTP ${upsert.status}`}`);
-    const contactId = upsertBody?.contact?.id ?? null;
-    if (!contactId) throw new Error('GoHighLevel did not return a contact for this phone number');
-    const send = await fetch(`https://${host}/conversations/messages`, {
-      method: 'POST',
-      headers: { ...headers, Version: '2021-04-15' },
-      body: JSON.stringify({ type: 'WhatsApp', contactId, message: input.message }),
-      signal: tool.signal,
-    });
-    const sendBody: any = await send.json().catch(() => ({}));
-    if (!send.ok) throw new Error(`GoHighLevel: ${sendBody?.message ?? `HTTP ${send.status}`}`);
-    return { sent: true, contactId };
+    try {
+      const sent = await sendGhlMessage(
+        ctx.http,
+        key,
+        { to: 'phone', channel, message: input.message, phone: input.phone, name: input.guestName },
+        { signal: tool.signal, timeoutMs: 20_000 },
+      );
+      await ctx.comms.logCommunication({ recipient: input.phone, channel, category: 'transactional', status: 'sent', messageId: sent.messageId, source: { kind: 'skill', name: 'send_guest_reminder' } });
+      return { sent: true, contactId: sent.contactId };
+    } catch (err) {
+      await ctx.comms.logCommunication({ recipient: input.phone, channel, category: 'transactional', status: 'failed', source: { kind: 'skill', name: 'send_guest_reminder' } });
+      throw err;
+    }
   },
 };
 
@@ -355,11 +365,18 @@ export const generateOwnerStatementSummary: Skill<{ unitCode: string; month: str
 
 const GENERATOR_NODE_TYPES = [
   { type: 'trigger.manual', displayName: 'Manual trigger', note: 'config: {}' },
-  { type: 'trigger.schedule', displayName: 'Schedule trigger', note: 'config: { "mode": "cron", "cron": "0 9 * * *", "timezone": "Asia/Kuala_Lumpur" } (24h server time) — "mode" must be set to "cron" or the cron field is ignored' },
+  { type: 'trigger.schedule', displayName: 'Schedule trigger', note: 'config: { "mode": "cron", "cron": "0 9 * * *", "timezone": "Asia/Kuala_Lumpur" } (24h server time) — "mode" must be set to "cron" or the cron field is ignored; use this for "every day/morning at...", never for "read every active booking" (there is no step that pulls a whole list from the PMS — use the PMS/TMS event trigger for per-booking requests instead)' },
+  { type: 'trigger.event', displayName: 'PMS/TMS event trigger', note: 'config: { "eventName": "booking.created" } — fires once per matching event reported by the PMS/TMS (e.g. booking.created, booking.updated, booking.cancelled); prefer this over a schedule whenever the request reacts to something happening to a booking, not to a fixed time of day' },
+  { type: 'trigger.webhook', displayName: 'Webhook trigger', note: 'config: { "method": "POST", "requireSignature": false, "responseMode": "immediate" } — starts the workflow when an outside system calls its own unique URL (shown to a person after the draft is saved)' },
   { type: 'logic.if', displayName: 'If', note: 'config: { "conditions": [{ "left": "{{ $json.status }}", "operator": "equals", "right": "open" }], "combine": "and" } — at least one condition is required; operator is one of equals, notEquals, contains, greaterThan, lessThan, isEmpty, isNotEmpty (not "field"/"op"/"value")' },
+  { type: 'logic.switch', displayName: 'Switch', note: 'config: { "value": "{{ $json.status }}", "cases": [{ "id": "c_1", "label": "confirmed", "value": "confirmed" }] } — one output per case plus an automatic "otherwise" output; prefer this over chaining several If nodes once there are 3 or more rules to route between' },
+  { type: 'logic.filter', displayName: 'Filter', note: 'config: { "conditions": [{ "left": "{{ $json.status }}", "operator": "equals", "right": "unpaid" }], "combine": "and" } — keeps only the matching items and stops the rest going further; same operators as If' },
+  { type: 'logic.wait', displayName: 'Wait / delay', note: 'config: { "amount": 30, "unit": "minutes" } — unit is seconds, minutes or hours' },
+  { type: 'data.dateTime', displayName: 'Date & time', note: 'config: { "action": "add", "date": "{{ $json.checkInDate }}", "direction": "subtract", "amount": "1", "unit": "days", "saveAs": "remindOn", "timezone": "Asia/Kuala_Lumpur" } — action is add (shift a date), format (reformat it), between (days between two dates) or now (current date/time); "saveAs" names the output field, e.g. for "remind guests the day before check-in"' },
   { type: 'data.editFields', displayName: 'Edit fields', note: 'config: { "fields": [{ "key": "name", "value": "{{ $json.guestName }}" }] }' },
   { type: 'comm.ghlMessage', displayName: 'WhatsApp / SMS (GoHighLevel)', note: 'config: { "channel": "WhatsApp", "to": "phone", "phone": "{{ $json.phone }}", "locationId": "REPLACE_ME", "message": "..." } — locationId cannot be blank; use the exact text REPLACE_ME so a person notices it in the editor' },
   { type: 'comm.telegram', displayName: 'Telegram message', note: 'config: { "chatId": "REPLACE_ME", "text": "..." } — chatId cannot be blank; use the exact text REPLACE_ME so a person notices it in the editor' },
+  { type: 'comm.gmailSend', displayName: 'Gmail send email', note: 'config: { "to": "{{ $json.guestEmail }}", "cc": "", "bcc": "", "subject": "...", "body": "..." } — "to" and "subject" are required; cc/bcc are optional, comma-separate several addresses; use this whenever the request says "email", not comm.ghlMessage/comm.telegram which are WhatsApp/SMS/Telegram only' },
 ] as const;
 
 // The system prompt below tells the model to use only these types, but a model can still say
@@ -375,6 +392,38 @@ const proposalSchema = z.object({
     .max(12),
   connections: z.array(z.object({ source: z.string(), target: z.string() })).max(30),
 });
+
+/**
+ * A plain-text note placed on every AI-drafted workflow, explaining exactly what to check before
+ * publishing it. Built entirely from the definition and its own validation issues — never written
+ * by the AI — so it can never claim a feature (an address, a rule, a channel) the draft doesn't
+ * actually contain.
+ */
+function buildGuideStickyNote(description: string, definition: WorkflowDefinition, issues: ValidationIssue[]): StickyNote {
+  const byId = new Map(definition.nodes.map((n) => [n.id, n]));
+  const steps: string[] = [];
+  for (const issue of issues) {
+    if (issue.field === 'credentialId') steps.push(`Choose a connection for "${(issue.nodeId && byId.get(issue.nodeId)?.name) ?? issue.nodeId ?? 'a step'}" (Credentials).`);
+  }
+  for (const node of definition.nodes) {
+    for (const [key, value] of Object.entries(node.config ?? {})) {
+      if (value === 'REPLACE_ME') steps.push(`Fill in "${key}" on "${node.name}" — it's a placeholder, not a real value.`);
+    }
+  }
+  steps.push('Use "Run once" with sample data to check it actually does what you asked.');
+  const lines = [
+    'How to use this AI-drafted workflow',
+    '',
+    `Drafted from: "${description.slice(0, 220)}"`,
+    '',
+    'Before publishing:',
+    ...steps.map((s, i) => `${i + 1}. ${s}`),
+    '',
+    'This stays inactive and unpublished until a person reviews and publishes it — nothing runs on its own yet.',
+    'Built only from: manual/schedule/PMS event/webhook triggers, if/switch/filter, wait, date & time, edit fields, and WhatsApp/SMS, Telegram or email. Anything your request needed outside that list was left out — add or edit steps yourself in the editor if so.',
+  ];
+  return { id: 'ai-guide', text: lines.join('\n').slice(0, 5000), position: { x: -40, y: -300 }, width: 460, height: 280, color: 'yellow' };
+}
 
 export const proposeWorkflow: Skill<{ description: string }, { workflowId: string; name: string; nodeCount: number; editUrl: string }> = {
   id: 'propose_workflow',
@@ -400,7 +449,7 @@ export const proposeWorkflow: Skill<{ description: string }, { workflowId: strin
       'Reply with EXACTLY ONE JSON object, nothing else: { "name": "...", "nodes": [ { "id": "n1", "type": "...", "name": "...", "config": { ... } } ], "connections": [ { "source": "n1", "target": "n2" } ] }',
       'Use ONLY these node types (anything else will be rejected):',
       catalogue,
-      'Rules: exactly one trigger node (trigger.manual or trigger.schedule), it must be first; every other node must be reachable from it through "connections"; ids are short strings unique within this workflow; leave a connection id\'s own system/credential fields blank for a person to fill in rather than inventing one.',
+      'Rules: exactly one trigger node (trigger.manual, trigger.schedule, trigger.event or trigger.webhook), it must be first; every other node must be reachable from it through "connections"; ids are short strings unique within this workflow; leave a connection id\'s own system/credential fields blank for a person to fill in rather than inventing one; if the request needs something none of these node types can do (e.g. pulling a whole list of records on demand), still draft the closest honest version with the nodes available rather than inventing a node type or silently skipping the requirement.',
     ].join('\n');
     const res = await ctx.credentials.ai(ctx.aiCredentialId, ctx.department, { system, prompt: input.description, json: true, maxTokens: 2000 }, {});
     let raw: unknown;
@@ -423,6 +472,7 @@ export const proposeWorkflow: Skill<{ description: string }, { workflowId: strin
     // node, a disconnected graph, bad per-node config) is a real problem and blocks saving it.
     const errors = issues.filter((i) => i.severity === 'error' && i.field !== 'credentialId');
     if (errors.length) throw new Error(`The drafted workflow is not valid yet: ${errors.map((e) => e.message).join('; ')}. Try describing the request more precisely.`);
+    definition.settings = { ...definition.settings, stickyNotes: [buildGuideStickyNote(input.description, definition, issues)] };
     const now = nowIso();
     const wf: Workflow = {
       workflowId: newId('wf'),
