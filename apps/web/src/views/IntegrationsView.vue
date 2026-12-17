@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { Bot, CheckCircle2, Circle, Database, GlobeLock, KeySquare, Mail, Radio, Sheet, Webhook, Wrench, type LucideIcon } from '@lucide/vue';
 import type { Credential, CredentialProvider } from '@widebed/shared';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import { useAuthStore } from '@/stores/auth';
 import { useCredentialsStore } from '@/stores/credentials';
@@ -85,7 +85,15 @@ function connect(card: Card) {
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1280px] mx-auto">
-    <PageHeader title="Integrations" :subtitle="`The outside services your workflows can use. ${connectedCount} of ${cards.length - 1} connected.`">
+    <PageHero title="Integrations" subtitle="The outside services your workflows can use.">
+      <template #below>
+        <div class="flex items-center gap-3 max-w-[420px]">
+          <div class="flex-1 h-2 rounded-full bg-white/10 overflow-hidden" role="img" :aria-label="`${connectedCount} of ${cards.length - 1} connected`">
+            <div class="h-full rounded-full bg-gradient-to-r from-[#6aa0ff] to-[#4cc38a] transition-[width] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)]" :style="{ width: (connectedCount / Math.max(1, cards.length - 1)) * 100 + '%' }" />
+          </div>
+          <span class="text-[13px] font-semibold tabular-nums whitespace-nowrap">{{ connectedCount }} of {{ cards.length - 1 }} connected</span>
+        </div>
+      </template>
       <div class="relative flex p-[3px] rounded-lg border border-line bg-surface shadow-[var(--shadow-card)]" role="group" aria-label="Show integrations">
         <span
           class="absolute top-[3px] bottom-[3px] rounded-md bg-brand-soft transition-[transform,width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
@@ -103,7 +111,7 @@ function connect(card: Card) {
           @click="filter = f.key"
         >{{ f.label }}</button>
       </div>
-    </PageHeader>
+    </PageHero>
 
     <TransitionGroup tag="div" name="reflow" @before-leave="pinLeaving" class="relative grid sm:grid-cols-2 xl:grid-cols-4 gap-4">
       <div v-for="(card, idx) in shown" :key="card.key" class="animate-in card lift p-4 flex flex-col gap-3" :style="{ '--i': idx }">

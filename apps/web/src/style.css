@@ -157,6 +157,50 @@
   color: var(--wb-nav-ink);
 }
 
+/* The navy gradient page header (PageHero, the Overview hero). Like .wb-nav it re-points the shared
+   tokens, so ordinary buttons, chips and segmented controls inside it read on navy: btn-secondary turns
+   translucent, btn-primary turns white with navy text, text-muted turns pale blue. */
+.wb-hero {
+  --wb-surface: rgb(255 255 255 / 0.08);
+  --wb-surface-2: rgb(255 255 255 / 0.14);
+  --wb-line: rgb(255 255 255 / 0.16);
+  --wb-line-strong: rgb(255 255 255 / 0.22);
+  --wb-ink: #ffffff;
+  --wb-muted: #c3cee4;
+  --wb-subtle: #a9b8d6;
+  --wb-brand: #ffffff;
+  --wb-brand-hover: #e5ecfb;
+  --wb-brand-soft: rgb(255 255 255 / 0.16);
+  --wb-brand-ink: #13234a;
+  /* Tailwind's colour variables were resolved on :root, so point them at the new values here too. */
+  --color-surface: var(--wb-surface);
+  --color-surface-2: var(--wb-surface-2);
+  --color-line: var(--wb-line);
+  --color-line-strong: var(--wb-line-strong);
+  --color-ink: var(--wb-ink);
+  --color-muted: var(--wb-muted);
+  --color-subtle: var(--wb-subtle);
+  --color-brand: var(--wb-brand);
+  --color-brand-hover: var(--wb-brand-hover);
+  --color-brand-soft: var(--wb-brand-soft);
+  --color-brand-ink: var(--wb-brand-ink);
+  --shadow-card: none;
+  color-scheme: dark;
+  color: #fff;
+  background:
+    radial-gradient(circle at 88% 12%, rgb(74 120 230 / 0.55) 0, transparent 42%),
+    radial-gradient(circle at 10% 110%, rgb(53 84 196 / 0.45) 0, transparent 45%),
+    linear-gradient(135deg, #13234a 0%, #0f1a33 100%);
+}
+.dark .wb-hero {
+  background:
+    radial-gradient(circle at 88% 12%, rgb(74 120 230 / 0.4) 0, transparent 42%),
+    radial-gradient(circle at 10% 110%, rgb(53 84 196 / 0.3) 0, transparent 45%),
+    linear-gradient(135deg, #12213f 0%, #0b1428 100%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06);
+}
+.wb-hero :focus-visible { outline-color: #fff; }
+
 html,
 body,
 #app {

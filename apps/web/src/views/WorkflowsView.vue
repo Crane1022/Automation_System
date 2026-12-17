@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import Skeleton from '@/components/ui/Skeleton.vue';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { Copy, Download, Folder, FolderPlus, Inbox, Layers, LayoutTemplate, MoreHorizontal, Pencil, Plus, Power, Search, Share2, SlidersHorizontal, Trash2, Upload, Users as UsersIcon, Workflow as WorkflowIcon } from '@lucide/vue';
@@ -82,6 +82,12 @@ async function exportRow(w: Row) {
 }
 
 const canCreate = computed(() => auth.can('workflow.create'));
+/** Numbers for the header, counted from the list as it is filtered now. */
+const counts = computed(() => ({
+  total: workflows.value.length,
+  active: workflows.value.filter((w) => w.status === 'active').length,
+  drafts: workflows.value.filter((w) => !w.publishedVersion).length,
+}));
 const isAdmin = computed(() => auth.can('workflow.manageAll'));
 const allTags = computed(() => [...new Set(workflows.value.flatMap((w) => w.tags))].sort());
 
@@ -202,7 +208,14 @@ const typeInfo = (type: string) => nodeTypes.get(type);
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1280px] mx-auto" @click="menuFor = null">
-    <PageHeader title="Workflows" subtitle="Create, organise and publish automations.">
+    <PageHero title="Workflows" subtitle="Create, organise and publish automations.">
+      <template v-if="!loading || workflows.length" #below>
+        <div class="flex flex-wrap gap-2 text-[12px]" aria-live="polite">
+          <span class="inline-flex items-center gap-1.5 h-7 px-3 rounded-full bg-white/10"><b class="font-semibold tabular-nums">{{ counts.total }}</b> {{ counts.total === 1 ? 'workflow' : 'workflows' }}</span>
+          <span class="inline-flex items-center gap-1.5 h-7 px-3 rounded-full bg-[#4cc38a]/15 text-[#c9f0d8]"><span class="size-1.5 rounded-full bg-[#4cc38a]" /><b class="font-semibold tabular-nums">{{ counts.active }}</b> active</span>
+          <span v-if="counts.drafts" class="inline-flex items-center gap-1.5 h-7 px-3 rounded-full bg-white/10"><b class="font-semibold tabular-nums">{{ counts.drafts }}</b> draft only</span>
+        </div>
+      </template>
       <div v-if="canCreate" class="flex flex-wrap gap-2">
         <button class="btn-secondary" @click="showFolder = true"><FolderPlus class="size-4" />New folder</button>
         <button class="btn-secondary" @click="showImport = true"><Upload class="size-4" />Import</button>
@@ -210,7 +223,7 @@ const typeInfo = (type: string) => nodeTypes.get(type);
           <Plus class="size-4" />New workflow
         </button>
       </div>
-    </PageHeader>
+    </PageHero>
 
     <div class="grid lg:grid-cols-[200px_minmax(0,1fr)] gap-6">
       <!-- Folders -->

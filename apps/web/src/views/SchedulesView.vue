@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import Skeleton from '@/components/ui/Skeleton.vue';
-import PageHeader from '@/components/ui/PageHeader.vue';
-import { onMounted, ref } from 'vue';
+import PageHero from '@/components/ui/PageHero.vue';
+import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { AlertTriangle, CalendarClock, CheckCircle2, Play } from '@lucide/vue';
+import { AlertTriangle, CalendarClock, Play } from '@lucide/vue';
 import type { MissedRun, TimerStatus } from '@widebed/shared';
 import { api } from '@/lib/api';
 import { toast, toastError } from '@/lib/toast';
@@ -47,6 +47,21 @@ async function load() {
 }
 onMounted(load);
 
+/** The next schedule to start, for the header. */
+const next = computed(() =>
+  items.value
+    .filter((r) => r.nextRunAt)
+    .sort((a, b) => Date.parse(a.nextRunAt!) - Date.parse(b.nextRunAt!))[0] ?? null,
+);
+/** The timer's state as one short line for the header pill. */
+const timerPill = computed(() => {
+  const t = timer.value;
+  if (!t || !items.value.length) return null;
+  if (t.kind === 'built-in' || mode.value === 'in-process') return { ok: true, text: 'The server keeps time itself' };
+  if (t.state === 'ok') return { ok: true, text: `The schedule timer is working · checked ${minutesAgo(t.lastCheckAt)}` };
+  return { ok: false, text: t.state === 'never' ? 'The schedule timer has never checked in' : 'The schedule timer stopped checking in' };
+});
+
 /** Starts the published workflow now, from its Schedule Trigger (for a missed run). */
 async function runNow(m: MissedRun) {
   if (!confirm(`Run “${m.workflowName}” now?\n\nIt runs the live (published) version, exactly as the schedule would have.`)) return;
@@ -65,23 +80,36 @@ async function runNow(m: MissedRun) {
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1100px] mx-auto">
-    <PageHeader title="Schedules" subtitle="Workflows that run by themselves at set times. To add one, put a Schedule Trigger in a workflow, publish it and switch it on." />
+    <PageHero title="Schedules" subtitle="Workflows that run by themselves at set times. To add one, put a Schedule Trigger in a workflow, publish it and switch it on.">
+      <template v-if="timerPill" #eyebrow>
+        <span class="inline-flex items-center gap-2 h-7 px-3 mb-3 rounded-full text-[12px] font-medium" :class="timerPill.ok ? 'bg-[#4cc38a]/15 text-[#c9f0d8]' : 'bg-[#f07c74]/20 text-[#ffd2cd]'">
+          <span class="relative size-2" aria-hidden="true">
+            <span v-if="timerPill.ok" class="absolute inset-0 rounded-full bg-[#4cc38a] animate-ping-soft" />
+            <span class="absolute inset-0 rounded-full" :class="timerPill.ok ? 'bg-[#4cc38a]' : 'bg-[#f07c74]'" />
+          </span>
+          {{ timerPill.text }}
+        </span>
+      </template>
+      <template v-if="next" #below>
+        <div class="flex flex-wrap items-end justify-between gap-3 pt-4 border-t border-white/10">
+          <div>
+            <div class="text-[12px] text-[#c3cee4]">Next run</div>
+            <div class="text-[22px] font-semibold tracking-tight">{{ friendlyTime(next.nextRunAt!) }}</div>
+            <div class="text-[13px] text-[#c3cee4]">{{ next.workflowName }} · {{ next.description }}</div>
+          </div>
+          <div class="text-[12px] text-[#c3cee4]">{{ items.length }} active schedule{{ items.length === 1 ? '' : 's' }}</div>
+        </div>
+      </template>
+    </PageHero>
 
     <!-- Is the timer working? -->
     <template v-if="timer && items.length">
-      <div v-if="timer.kind === 'outside' && timer.state === 'ok'" class="rounded-lg bg-ok-soft text-ok p-3 mb-4 flex gap-3">
-        <CheckCircle2 class="size-5 shrink-0" />
-        <div><div class="font-semibold text-[14px]">The schedule timer is working</div><div class="text-[13px] text-ink/80">Last check {{ minutesAgo(timer.lastCheckAt) }}. The outside timer (cron-job.org) should check every few minutes.</div></div>
-      </div>
-      <div v-else-if="timer.kind === 'outside'" class="rounded-lg bg-bad-soft text-bad p-3 mb-4 flex gap-3">
+      <div v-if="timer.kind === 'outside' && timer.state !== 'ok'" class="rounded-lg bg-bad-soft text-bad p-3 mb-4 flex gap-3">
         <AlertTriangle class="size-5 shrink-0" />
         <div>
           <div class="font-semibold text-[14px]">{{ timer.state === 'never' ? 'The schedule timer has never checked in' : `The schedule timer stopped checking in (last check ${minutesAgo(timer.lastCheckAt)})` }}</div>
           <div class="text-[13px] text-ink/80">Scheduled workflows only start when the outside timer service (cron-job.org) calls this system. Sign in to cron-job.org and check that the Widebed job is switched on and its last calls succeeded. If you are not sure, ask IT.</div>
         </div>
-      </div>
-      <div v-else-if="mode === 'in-process'" class="rounded-lg bg-surface-2 text-muted text-[12px] p-3 mb-4">
-        The server keeps time itself. Schedules run while the server is running.
       </div>
     </template>
 

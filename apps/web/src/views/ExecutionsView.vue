@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import Skeleton from '@/components/ui/Skeleton.vue';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Activity, ChevronRight, RefreshCw, Search, X } from '@lucide/vue';
@@ -109,38 +109,40 @@ onMounted(async () => {
 
 <template>
   <div class="p-4 sm:p-6 lg:p-8 max-w-[1280px] mx-auto">
-    <PageHeader title="Executions" subtitle="Every workflow run, newest first. Retained for a limited period.">
+    <PageHero title="Executions" subtitle="Every workflow run, newest first. Retained for a limited period.">
       <button class="btn-secondary" data-no-loading @click="load()"><RefreshCw class="size-4" :class="{ 'animate-spin': loading }" />Refresh</button>
-    </PageHeader>
+      <template #below>
+        <!-- The search box stays white on the navy band, so it reads as the main thing to do here -->
+        <label class="px-4 h-12 rounded-xl bg-white text-[#0f172a] flex items-center gap-2.5 shadow-[0_10px_30px_-12px_rgb(0_0_0/0.5)] focus-within:ring-2 focus-within:ring-[#6aa0ff]">
+          <Search class="size-4 text-[#66758c] shrink-0" />
+          <span class="sr-only">Search inside runs</span>
+          <input v-model="search" class="flex-1 min-w-0 bg-transparent outline-none text-[14px] placeholder:text-[#66758c]" placeholder="Search inside runs: phone, email, booking or unit code, guest name…" />
+          <button v-if="search" type="button" class="inline-flex items-center justify-center size-8 rounded-md text-[#4f5d73] hover:bg-[#eef1f6]" aria-label="Clear search" @click="search = ''"><X class="size-4" /></button>
+        </label>
+        <div ref="tabsEl" role="tablist" aria-label="Show runs by status" class="relative flex gap-6 mt-3 overflow-x-auto">
+          <button
+            v-for="t in statusTabs"
+            :key="t.value"
+            role="tab"
+            :aria-selected="f.status === t.value || (!statusTabs.some((x) => x.value === f.status) && t.value === '')"
+            class="h-9 shrink-0 text-[13px] font-medium transition-colors duration-200"
+            :class="f.status === t.value ? 'text-white' : 'text-[#c3cee4] hover:text-white'"
+            data-no-loading
+            @click="f.status = t.value"
+          >{{ t.label }}</button>
+          <span
+            class="absolute bottom-0 h-0.5 rounded-full bg-white"
+            :class="underlineReady ? 'transition-[left,width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]' : ''"
+            :style="{ left: underline.left + 'px', width: underline.width + 'px' }"
+            aria-hidden="true"
+          />
+        </div>
+      </template>
+    </PageHero>
 
-    <label class="card px-3 h-12 mb-2 flex items-center gap-2 focus-within:ring-2 focus-within:ring-brand/40">
-      <Search class="size-4 text-subtle shrink-0" />
-      <span class="sr-only">Search inside runs</span>
-      <input v-model="search" class="flex-1 min-w-0 bg-transparent outline-none text-[14px]" placeholder="Search inside runs: phone, email, booking or unit code, guest name…" />
-      <button v-if="search" type="button" class="btn-ghost btn-icon size-8" aria-label="Clear search" @click="search = ''"><X class="size-4" /></button>
-    </label>
     <p v-if="searched" class="text-[12px] text-muted mb-3 px-1">
       {{ items.length }}{{ items.length === 100 ? '+' : '' }} run{{ items.length === 1 ? '' : 's' }} with “{{ searched }}” in their data (newest first). Whole values are matched: a full phone number, email or code.
     </p>
-
-    <div ref="tabsEl" role="tablist" aria-label="Show runs by status" class="relative flex gap-6 mb-3 border-b border-line overflow-x-auto">
-      <button
-        v-for="t in statusTabs"
-        :key="t.value"
-        role="tab"
-        :aria-selected="f.status === t.value || (!statusTabs.some((x) => x.value === f.status) && t.value === '')"
-        class="h-10 shrink-0 text-[13px] font-medium transition-colors duration-200"
-        :class="f.status === t.value ? 'text-ink' : 'text-muted hover:text-ink'"
-        data-no-loading
-        @click="f.status = t.value"
-      >{{ t.label }}</button>
-      <span
-        class="absolute bottom-0 h-0.5 rounded-full bg-brand"
-        :class="underlineReady ? 'transition-[left,width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]' : ''"
-        :style="{ left: underline.left + 'px', width: underline.width + 'px' }"
-        aria-hidden="true"
-      />
-    </div>
 
     <div class="card p-3 mb-4 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2">
       <select v-model="f.workflowId" class="input"><option value="">All workflows</option><option v-for="w in workflows" :key="w.workflowId" :value="w.workflowId">{{ w.name }}</option></select>

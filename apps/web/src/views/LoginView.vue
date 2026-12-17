@@ -36,14 +36,14 @@ async function submit() {
 
 <template>
   <div class="min-h-full grid lg:grid-cols-[1fr_480px]">
-    <div class="hidden lg:flex flex-col justify-between p-12 bg-brand text-white relative overflow-hidden">
+    <div class="wb-hero hidden lg:flex flex-col justify-between p-12 relative overflow-hidden">
       <div class="flex items-center gap-2.5">
         <img src="/favicon.svg" class="size-8 rounded-lg ring-1 ring-white/20" alt="" />
         <span class="font-semibold">Widebed Automation</span>
       </div>
       <div class="max-w-md">
-        <h1 class="text-[28px] font-semibold leading-tight tracking-tight">Automate the work between PMS, TMS and the tools your team already uses.</h1>
-        <p class="mt-3 text-white/70 text-[14px]">Build workflows visually, publish them safely, and see every run step by step.</p>
+        <h1 class="text-[34px] font-semibold leading-[1.15] tracking-tight">Automate the work between PMS, TMS and the tools your team already uses.</h1>
+        <p class="mt-4 text-[#c3cee4] text-[15px] leading-relaxed">Build workflows visually, publish them safely, and see every run step by step.</p>
       </div>
       <svg class="absolute -right-24 -bottom-24 w-[420px] opacity-[0.08]" viewBox="0 0 200 200" fill="none" stroke="white" stroke-width="1.5">
         <circle cx="40" cy="60" r="14" /><circle cx="110" cy="40" r="14" /><circle cx="110" cy="120" r="14" /><circle cx="170" cy="80" r="14" />
@@ -52,12 +52,12 @@ async function submit() {
       <p class="text-[12px] text-white/50">Internal platform · Widebed</p>
     </div>
 
-    <div class="flex items-center justify-center p-6 bg-canvas">
+    <div class="flex items-center justify-center p-6 sm:p-10 bg-surface">
       <div class="w-full max-w-[360px]">
         <div class="lg:hidden flex items-center gap-2 mb-8">
           <img src="/favicon.svg" class="size-7" alt="" /><span class="font-semibold">Widebed Automation</span>
         </div>
-        <h2 class="text-[20px] font-semibold tracking-tight">Sign in</h2>
+        <h2 class="text-[24px] font-semibold tracking-tight">Sign in</h2>
         <p class="text-muted text-[13px] mt-1 mb-6">Use your Widebed account.</p>
 
         <div v-if="!firebaseConfigured" class="mb-4 rounded-md border border-warn/30 bg-warn-soft text-warn text-[13px] p-3">
@@ -71,20 +71,20 @@ async function submit() {
         <form class="space-y-4" @submit.prevent="submit">
           <div>
             <label class="label" for="email">Email</label>
-            <input id="email" v-model="email" type="email" autocomplete="username" required class="input h-9" />
+            <input id="email" v-model="email" type="email" autocomplete="username" required class="input h-11 rounded-lg text-[14px]" />
           </div>
           <div>
             <div class="flex items-center justify-between">
               <label class="label" for="password">Password</label>
               <RouterLink to="/reset-password" class="text-[12px] text-brand hover:underline mb-1">Forgot password?</RouterLink>
             </div>
-            <input id="password" v-model="password" type="password" autocomplete="current-password" required class="input h-9" />
+            <input id="password" v-model="password" type="password" autocomplete="current-password" required class="input h-11 rounded-lg text-[14px]" />
           </div>
           <label class="flex items-center gap-2 text-[13px] text-muted">
             <input v-model="remember" type="checkbox" class="accent-[var(--wb-brand)]" /> Keep me signed in on this device
           </label>
           <p v-if="error" class="text-bad text-[13px]">{{ error }}</p>
-          <button class="btn-primary w-full h-9" :disabled="busy">{{ busy ? 'Signing in…' : 'Sign in' }}</button>
+          <button class="btn-primary w-full h-11 rounded-lg text-[14px]" :disabled="busy">{{ busy ? 'Signing in…' : 'Sign in' }}</button>
         </form>
       </div>
     </div>

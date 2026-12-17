@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { Check, MessageSquare, RotateCcw, Send, ShieldQuestion, Square, Users } from '@lucide/vue';
 import { AI_SERVICE_INFO, type AgentSummary, type AssistantChat, type AssistantMessage, type GroupChatMode } from '@widebed/shared';
 import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import AgentAvatar from '@/components/ai/AgentAvatar.vue';
@@ -202,7 +203,7 @@ onBeforeUnmount(stopPolling);
 <template>
   <div class="p-6 lg:p-8 max-w-[900px] mx-auto">
     <template v-if="!chatId">
-      <PageHeader title="AI Group Chat" subtitle="Pick 2 to 4 AI employees to share one thread — they reply to you and to each other." />
+      <PageHero title="AI Group Chat" subtitle="Pick 2 to 4 AI employees to share one thread — they reply to you and to each other." />
 
       <div v-if="groups.length" class="mb-6 space-y-2">
         <div class="text-[12px] font-semibold uppercase tracking-[0.06em] text-subtle mb-1">Your groups</div>
