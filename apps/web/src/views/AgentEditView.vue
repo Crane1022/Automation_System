@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ArrowLeft, BookOpen, Brain, Briefcase, Check, Cpu, Lock, MessageSquare, RefreshCw, Save, ShieldCheck, Sparkles, UserCheck, Users, Wrench, X } from '@lucide/vue';
 import { AGENT_COLORS, blankAgent, SKILL_CATEGORY_LABELS, type AgentInput, type AgentSummary, type AiAgent, type Credential, type PersonSummary, type SkillSummary } from '@widebed/shared';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import AgentAvatar from '@/components/ai/AgentAvatar.vue';
 import AgentMemoryReview from '@/components/ai/AgentMemoryReview.vue';
 import { api } from '@/lib/api';
@@ -200,10 +200,10 @@ const ROLES = ['admin', 'it_admin', 'department_manager', 'employee'] as const;
 <template>
   <div class="p-6 lg:p-8 max-w-[1120px] mx-auto">
     <RouterLink to="/ai-staff" class="inline-flex items-center gap-1.5 text-[13px] text-muted hover:text-ink mb-3"><ArrowLeft class="size-4" />AI Staff</RouterLink>
-    <PageHeader :title="isNew ? 'New AI employee' : `Edit ${original?.name ?? ''}`" :subtitle="route.query.new ? 'Created from a template — check the details, then save.' : 'Brief your AI employee like a new hire: its job, how it behaves and what it may use.'">
+    <PageHero compact :title="isNew ? 'New AI employee' : `Edit ${original?.name ?? ''}`" :subtitle="route.query.new ? 'Created from a template — check the details, then save.' : 'Brief your AI employee like a new hire: its job, how it behaves and what it may use.'">
       <RouterLink v-if="!isNew" :to="`/ai-staff/${agentId}/chat`" class="btn-secondary"><MessageSquare class="size-4" />Chat</RouterLink>
       <button class="btn-primary" :disabled="saving || loading" @click="save"><Save class="size-4" />{{ isNew ? 'Create' : 'Save' }}</button>
-    </PageHeader>
+    </PageHero>
 
     <div v-if="loading" class="grid lg:grid-cols-[minmax(0,1fr)_300px] gap-5"><div class="skeleton h-[480px] rounded-xl" /><div class="skeleton h-[260px] rounded-xl" /></div>
 

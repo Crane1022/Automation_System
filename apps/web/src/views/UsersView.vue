@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import Skeleton from '@/components/ui/Skeleton.vue';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import { onMounted, ref } from 'vue';
 import type { AppUser, Role } from '@widebed/shared';
 import { ROLES } from '@widebed/shared';
@@ -76,9 +76,9 @@ onMounted(load);
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1280px] mx-auto">
-    <PageHeader title="Users & Permissions" subtitle="Only administrators can add people. Invited users get an email to set their password.">
+    <PageHero title="Users & Permissions" subtitle="Only administrators can add people. Invited users get an email to set their password.">
       <button class="btn-primary" @click="showInvite = true"><UserPlus class="size-4" />Invite user</button>
-    </PageHeader>
+    </PageHero>
 
     <div class="card overflow-x-auto">
       <Skeleton v-if="loading" kind="table" :rows="6" />

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ArrowRight, Check, CircleX, Clock, Loader2, Network, ShieldQuestion } from '@lucide/vue';
 import type { AgentProjectView, AgentSummary } from '@widebed/shared';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import AgentAvatar from '@/components/ai/AgentAvatar.vue';
@@ -67,7 +67,7 @@ const opened = computed(() => {
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1180px] mx-auto">
-    <PageHeader title="Collaboration" subtitle="When a manager AI splits a request, you see here who did which part, what waited for what, and what each one found." />
+    <PageHero title="Collaboration" subtitle="When a manager AI splits a request, you see here who did which part, what waited for what, and what each one found." />
 
     <Skeleton v-if="loading" kind="list" :rows="3" />
     <div v-else-if="!projects.length" class="card">

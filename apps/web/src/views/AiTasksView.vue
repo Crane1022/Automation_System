@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { CalendarClock, Check, CircleX, ClipboardCopy, Clock, FileDown, ListTodo, Loader2, RotateCcw, Send, Square, X } from '@lucide/vue';
 import type { AgentSummary, AgentTask } from '@widebed/shared';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import Modal from '@/components/ui/Modal.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
@@ -142,10 +142,10 @@ async function give() {
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1280px] mx-auto">
-    <PageHeader title="AI Tasks" subtitle="Work your AI staff do in the background — given by you, or started by a schedule. It keeps going even when you close the app.">
+    <PageHero title="AI Tasks" subtitle="Work your AI staff do in the background — given by you, or started by a schedule. It keeps going even when you close the app.">
       <RouterLink to="/ai-schedules" class="btn-secondary"><CalendarClock class="size-4" />Schedules</RouterLink>
       <button class="btn-primary" @click="openGive"><Send class="size-4" />Give a task</button>
-    </PageHeader>
+    </PageHero>
 
     <div class="grid grid-cols-3 gap-3 mb-5 max-w-[560px]">
       <div class="card px-4 py-3 animate-in"><div class="text-[12px] text-subtle">Working now</div><div class="text-[22px] font-semibold tabular-nums flex items-center gap-2">{{ counts.running }}<Loader2 v-if="counts.running" class="size-4 animate-spin text-info" /></div></div>

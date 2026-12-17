@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { Bot, ChevronDown, ChevronRight, History, LogIn, KeyRound, RefreshCw, Search, Settings, Users, Workflow, Activity, LayoutTemplate } from '@lucide/vue';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import JsonView from '@/components/ui/JsonView.vue';
@@ -172,9 +172,9 @@ const time = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1080px] mx-auto">
-    <PageHeader title="Activity log" subtitle="Who changed what, and when. Entries can’t be edited or deleted.">
+    <PageHero title="Activity log" subtitle="Who changed what, and when. Entries can’t be edited or deleted.">
       <button class="btn-secondary" data-no-loading @click="load"><RefreshCw class="size-4" :class="{ 'animate-spin': loading }" />Refresh</button>
-    </PageHeader>
+    </PageHero>
 
     <div class="flex flex-wrap items-center gap-2 mb-4">
       <div class="flex flex-wrap rounded-md border border-line-strong bg-surface p-0.5">

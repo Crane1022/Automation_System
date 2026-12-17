@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Check, Clock, Pencil, ShieldCheck, X } from '@lucide/vue';
 import { CRITICAL_CONFIRM_WORD, LOW_RISK_POLICY_LABELS, RISK_LEVELS, type AgentApprovalView, type LowRiskPolicy, type RiskLevel } from '@widebed/shared';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import Modal from '@/components/ui/Modal.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
@@ -140,7 +140,7 @@ const levels = [1, 2, 3, 4] as RiskLevel[];
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1120px] mx-auto">
-    <PageHeader title="Approvals" subtitle="What your AI staff want to do and are waiting for a person’s OK. Each approval covers exactly the action shown — once." />
+    <PageHero title="Approvals" subtitle="What your AI staff want to do and are waiting for a person’s OK. Each approval covers exactly the action shown — once." />
 
     <div class="grid lg:grid-cols-[minmax(0,1fr)_300px] gap-5 items-start">
       <div class="min-w-0">

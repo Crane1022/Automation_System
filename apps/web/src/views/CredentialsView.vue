@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import Skeleton from '@/components/ui/Skeleton.vue';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Bot, Copy, Database, ExternalLink, GlobeLock, KeyRound, KeySquare, Mail, Plug, Radio, RefreshCw, Trash2, Upload } from '@lucide/vue';
@@ -313,7 +313,7 @@ onMounted(async () => {
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1100px] mx-auto">
-    <PageHeader title="Credentials" subtitle="Connections to other systems. Secrets are encrypted on the server and never shown again.">
+    <PageHero title="Credentials" subtitle="Connections to other systems. Secrets are encrypted on the server and never shown again.">
       <div v-if="canManage" class="flex flex-wrap gap-2">
         <button class="btn-secondary" @click="showFirebase = true"><Database class="size-4" />Firebase project</button>
         <button class="btn-secondary" @click="showGoogle = true"><Mail class="size-4" />Google account</button>
@@ -322,7 +322,7 @@ onMounted(async () => {
         <button class="btn-secondary" @click="openSite()"><GlobeLock class="size-4" />Website login</button>
         <button class="btn-secondary" @click="openKey()"><KeySquare class="size-4" />API key / token</button>
       </div>
-    </PageHeader>
+    </PageHero>
 
     <div class="card">
       <Skeleton v-if="!store.loaded" kind="list" :rows="3" />

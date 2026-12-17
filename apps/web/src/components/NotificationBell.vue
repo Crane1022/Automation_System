@@ -46,7 +46,7 @@ const TONE = { 'task.completed': 'text-ok', 'task.failed': 'text-bad', 'issue.ne
       <div
         v-if="open"
         class="z-50 w-[min(360px,calc(100vw-16px))] card shadow-[var(--shadow-pop)] overflow-hidden"
-        :class="props.placement === 'sidebar' ? 'fixed left-2 lg:left-[240px] top-2' : 'fixed right-2 top-14'"
+        :class="props.placement === 'sidebar' ? 'fixed left-2 bottom-16 lg:bottom-3 lg:left-[calc(var(--wb-nav-w,240px)+10px)]' : 'fixed right-2 top-14'"
         @click.stop
       >
         <div class="flex items-center justify-between px-4 h-11 border-b border-line">

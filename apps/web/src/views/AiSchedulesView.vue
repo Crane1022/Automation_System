@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { CalendarClock, ListTodo, Pencil, Play, Plus, Trash2 } from '@lucide/vue';
 import { DEFAULT_SCHEDULE_RULE, SCHEDULE_IDEAS, type AgentScheduleRule, type AgentScheduleView, type AgentSummary, type AgentTaskPriority, type AiAgent } from '@widebed/shared';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import Modal from '@/components/ui/Modal.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
@@ -149,10 +149,10 @@ async function remove(s: AgentScheduleView) {
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1120px] mx-auto">
-    <PageHeader title="AI Schedules" subtitle="Daily, weekly or monthly work your AI staff do by themselves, and the long-term responsibilities it serves. Runs on the server — no browser needs to be open.">
+    <PageHero title="AI Schedules" subtitle="Daily, weekly or monthly work your AI staff do by themselves, and the long-term responsibilities it serves. Runs on the server — no browser needs to be open.">
       <RouterLink to="/ai-tasks" class="btn-secondary"><ListTodo class="size-4" />AI Tasks</RouterLink>
       <button v-if="editable.length" class="btn-primary" @click="openNew()"><Plus class="size-4" />New schedule</button>
-    </PageHeader>
+    </PageHero>
 
     <div class="flex gap-1 border-b border-line mb-5">
       <button

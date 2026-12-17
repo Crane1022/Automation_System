@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ArrowLeft, KeyRound, Link2, Pencil, RotateCw, SkipForward, Square } from '@lucide/vue';
@@ -126,7 +126,7 @@ onBeforeUnmount(() => stop?.());
     <p v-if="error" class="card p-4 text-bad text-[13px]">{{ error }}</p>
 
     <template v-if="exec">
-      <PageHeader>
+      <PageHero compact>
         <template #title>
           <div class="flex items-center gap-2.5">
             <h1 class="page-title">{{ exec.workflowName }}</h1>
@@ -140,7 +140,7 @@ onBeforeUnmount(() => stop?.());
           <button v-if="['failed', 'cancelled'].includes(exec.status) && !exec.isTestRun && exec.resumable" class="btn-primary" title="Steps that finished are not repeated" @click="resume"><SkipForward class="size-4" />Run again from where it stopped</button>
           <button v-if="['failed', 'cancelled'].includes(exec.status) && !exec.isTestRun" :class="exec.resumable ? 'btn-secondary' : 'btn-primary'" title="Runs every step again, from the start" @click="retry()"><RotateCw class="size-4" />Run again from the start</button>
         </div>
-      </PageHeader>
+      </PageHero>
 
       <!-- Plain words first: what happened, why, and what to do -->
       <div class="card p-4 mb-4 space-y-3">

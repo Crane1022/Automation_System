@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import { computed, onMounted, ref } from 'vue';
 import Switch from '@/components/ui/Switch.vue';
 import { BellRing, Check, Download, Monitor, Moon, Send, Sun, Upload, X } from '@lucide/vue';
@@ -181,7 +181,7 @@ async function restore(e: Event) {
 
 <template>
   <div class="p-6 lg:p-8 max-w-[880px] mx-auto space-y-4">
-    <PageHeader title="Settings" subtitle="Your profile and how the app looks." />
+    <PageHero title="Settings" subtitle="Your profile and how the app looks." />
 
     <section class="card p-5">
       <h2 class="section-title mb-3">Your profile</h2>
@@ -227,7 +227,7 @@ async function restore(e: Event) {
       <h2 class="section-title flex items-center gap-2">Notifications
         <Transition name="pop"><span v-if="prefsSaved" class="inline-flex items-center gap-1 text-[12px] font-medium text-ok"><Check class="size-3.5" />Saved</span></Transition>
       </h2>
-      <p class="text-[13px] text-muted mt-1">What your AI staff tell you about (the bell at the top of the menu).</p>
+      <p class="text-[13px] text-muted mt-1">What your AI staff tell you about (the bell at the bottom of the menu).</p>
       <div v-if="!notif.prefs.value" class="skeleton h-24 mt-4" />
       <div v-else class="mt-3 text-[13px] [&>label]:min-h-11 [&>label]:-mx-2 [&>label]:px-2 [&>label]:rounded-lg [&>label]:transition-colors [&>label:hover]:bg-surface-2">
         <label class="flex items-center justify-between gap-4"><span>A task I gave (or a schedule I own) is <b>done</b></span><Switch :model-value="notif.prefs.value.taskCompleted" label="A task I gave (or a schedule I own) is done" @update:model-value="setPref('taskCompleted', $event)" /></label>

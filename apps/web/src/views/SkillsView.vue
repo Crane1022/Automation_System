@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { RISK_LEVELS, SKILL_CATEGORY_LABELS, type SkillCategory, type SkillSummary } from '@widebed/shared';
 import { ClipboardList, ShieldCheck } from '@lucide/vue';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
@@ -35,7 +35,7 @@ const filtered = computed(() => (category.value === 'all' ? skills.value : skill
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1100px] mx-auto">
-    <PageHeader title="Skills Library" subtitle="Ready-made jobs an AI employee can be given, each one checked and approved the same way as any other tool." />
+    <PageHero title="Skills Library" subtitle="Ready-made jobs an AI employee can be given, each one checked and approved the same way as any other tool." />
 
     <div class="flex flex-wrap gap-1.5 mb-4">
       <button

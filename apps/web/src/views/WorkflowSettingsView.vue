@@ -11,7 +11,7 @@ import type { Execution, ExecutionStep, Workflow, WorkflowNode } from '@widebed/
 import { TERMINAL_STATUSES, buildRunPreview, explainError } from '@widebed/shared';
 import { api } from '@/lib/api';
 import { toast, toastError } from '@/lib/toast';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import { friendlyTime } from '@/lib/when';
@@ -208,9 +208,9 @@ onBeforeRouteLeave(() => (dirty.value ? confirm('You have changes that are not s
 
 <template>
   <div class="p-6 lg:p-8 max-w-[880px] mx-auto">
-    <PageHeader :title="wf ? `${wf.name} settings` : 'Settings'" subtitle="No code needed. Changes are used by the live workflow once you publish them.">
+    <PageHero compact :title="wf ? `${wf.name} settings` : 'Settings'" subtitle="No code needed. Changes are used by the live workflow once you publish them.">
       <RouterLink v-if="wf" :to="`/workflows/${wf.workflowId}/edit`" class="btn-secondary"><Pencil class="size-4" />Open the editor</RouterLink>
-    </PageHeader>
+    </PageHero>
 
     <p v-if="error" class="card p-4 text-bad text-[13px]">{{ error }}</p>
     <Skeleton v-else-if="!wf" kind="tiles" :rows="3" />

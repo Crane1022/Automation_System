@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { Archive, CircleAlert, Copy, MessageSquare, MoreHorizontal, Pencil, Plus, Power, Search, Settings2, Trash2, UserPlus, Users } from '@lucide/vue';
 import type { AgentSummary, AgentTemplate } from '@widebed/shared';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import Modal from '@/components/ui/Modal.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
@@ -125,21 +125,22 @@ const visibilityLabel = { private: 'Private', department: 'Department', company:
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1280px] mx-auto">
-    <PageHeader title="AI Staff" subtitle="Your team of AI employees. Click one to set up its job, instructions, memory and tools — to talk with them, go to AI Group Chat.">
+    <PageHero title="AI Staff" subtitle="Your team of AI employees. Click one to set up its job, instructions, memory and tools — to talk with them, go to AI Group Chat.">
       <RouterLink v-if="auth.can('credential.manage')" to="/ai-agents" class="btn-secondary"><Settings2 class="size-4" />AI Settings</RouterLink>
       <RouterLink to="/ai-group" class="btn-secondary"><Users class="size-4" />AI Group Chat</RouterLink>
       <button v-if="canManage" class="btn-primary" @click.stop="openPicker"><UserPlus class="size-4" />New AI employee</button>
-    </PageHeader>
-
-    <!-- Team numbers -->
-    <div class="grid grid-cols-3 gap-3 mb-5 max-w-[560px]">
-      <div class="card px-4 py-3 animate-in"><div class="text-[12px] text-subtle">AI employees</div><div class="text-[22px] font-semibold tabular-nums">{{ counts.total }}</div></div>
-      <div class="card px-4 py-3 animate-in" style="--i: 1"><div class="text-[12px] text-subtle">Switched on</div><div class="text-[22px] font-semibold tabular-nums">{{ counts.active }}</div></div>
-      <div class="card px-4 py-3 animate-in" style="--i: 2">
-        <div class="text-[12px] text-subtle">Working now</div>
-        <div class="text-[22px] font-semibold tabular-nums flex items-center gap-2">{{ counts.working }}<span v-if="counts.working" class="size-2 rounded-full bg-ok animate-pulse" /></div>
-      </div>
-    </div>
+      <!-- Team numbers -->
+      <template #below>
+        <dl class="flex flex-wrap gap-x-10 gap-y-3 pt-4 border-t border-white/10">
+          <div class="flex flex-col-reverse"><dt class="text-[12px] text-[#a9b8d6]">AI employees</dt><dd class="text-[26px] font-semibold tabular-nums leading-tight">{{ counts.total }}</dd></div>
+          <div class="flex flex-col-reverse"><dt class="text-[12px] text-[#a9b8d6]">Switched on</dt><dd class="text-[26px] font-semibold tabular-nums leading-tight">{{ counts.active }}</dd></div>
+          <div class="flex flex-col-reverse">
+            <dt class="text-[12px] text-[#a9b8d6]">Working now</dt>
+            <dd class="text-[26px] font-semibold tabular-nums leading-tight flex items-center gap-2">{{ counts.working }}<span v-if="counts.working" class="size-2 rounded-full bg-[#5fe0a0] animate-pulse" /></dd>
+          </div>
+        </dl>
+      </template>
+    </PageHero>
 
     <div class="flex flex-wrap items-center gap-2 mb-4">
       <div class="relative w-full sm:w-[280px]">

@@ -330,10 +330,12 @@ body {
 /* Skeleton placeholders while data loads */
 .skeleton {
   border-radius: 6px;
-  background: linear-gradient(90deg, var(--wb-surface-2) 0%, var(--wb-line) 50%, var(--wb-surface-2) 100%);
-  background-size: 200% 100%;
-  animation: wb-shimmer 1.3s ease-in-out infinite;
+  background: color-mix(in srgb, var(--wb-line) 70%, var(--wb-surface-2));
+  /* A soft breathing pulse that ripples down the rows (each row sets --d), while the top beam shows progress. */
+  animation: wb-skel-pulse 1.6s ease-in-out infinite;
+  animation-delay: var(--d, 0s);
 }
+@keyframes wb-skel-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 
 /* Buttons: a small press, and a spinner while what they started is still running (lib/loading.ts). */
 .btn-primary:not(:disabled):hover,

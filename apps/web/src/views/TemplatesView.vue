@@ -4,7 +4,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ArrowRight, Check, ClipboardList, LayoutTemplate, Search, Sparkles, Trash2 } from '@lucide/vue';
 import { TEMPLATE_CATEGORIES, type WorkflowTemplate } from '@widebed/shared';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import Modal from '@/components/ui/Modal.vue';
 import NodeIcon from '@/components/ui/NodeIcon.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
@@ -112,7 +112,7 @@ async function remove(t: WorkflowTemplate) {
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1280px] mx-auto">
-    <PageHeader title="Templates" subtitle="Start from a ready-made workflow, then adjust it to your needs. Nothing runs until you publish it." />
+    <PageHero title="Templates" subtitle="Start from a ready-made workflow, then adjust it to your needs. Nothing runs until you publish it." />
 
     <div class="flex flex-wrap items-center gap-2 mb-5">
       <div class="relative flex-1 min-w-[220px] max-w-[360px]">

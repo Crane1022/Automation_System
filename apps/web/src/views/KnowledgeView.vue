@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { BookOpen, FileText, Folder, FolderOpen, Keyboard, Loader2, Pencil, Plus, Search, Sparkles, Trash2, Upload, Users } from '@lucide/vue';
 import type { AgentSummary, KnowledgeDoc, KnowledgeHit, PersonSummary, Role } from '@widebed/shared';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import Modal from '@/components/ui/Modal.vue';
@@ -211,9 +211,9 @@ async function remove(d: KnowledgeDoc) {
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1180px] mx-auto">
-    <PageHeader title="Company Knowledge" subtitle="SOPs, house rules, price lists and policies. AI staff look here before answering — only the text is saved, never the files." guide="knowledge">
+    <PageHero title="Company Knowledge" subtitle="SOPs, house rules, price lists and policies. AI staff look here before answering — only the text is saved, never the files." guide="knowledge">
       <button v-if="canManage" class="btn-primary" @click="startAdd"><Plus class="size-4" />Add document</button>
-    </PageHeader>
+    </PageHero>
 
     <!-- Try a search -->
     <div class="card p-4 mb-5 animate-in">

@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ArrowRight, Bot, CheckCircle2, GlobeLock, MessageSquare, ScanText, ShieldCheck, Sparkles, Tags } from '@lucide/vue';
 import { AI_SERVICE_INFO, type AssistantSettings, type AssistantStatus, type WorkflowTemplate } from '@widebed/shared';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import { api } from '@/lib/api';
 import { toast, toastError } from '@/lib/toast';
@@ -61,9 +61,9 @@ const steps = [
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1100px] mx-auto">
-    <PageHeader title="AI Settings" subtitle="Connect AI services, switch AI staff on, and use AI inside workflows.">
+    <PageHero title="AI Settings" subtitle="Connect AI services, switch AI staff on, and use AI inside workflows.">
       <RouterLink to="/ai-staff" class="btn-primary"><Sparkles class="size-4" />Open AI Staff</RouterLink>
-    </PageHeader>
+    </PageHero>
 
     <!-- Assistant -->
     <section class="card p-5 mb-4">

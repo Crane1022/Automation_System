@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { Activity, CircleDollarSign, Coins, Gauge, Plus, Save, Timer, Trash2, TrendingUp } from '@lucide/vue';
 import type { ModelPrice, PerformanceReport } from '@widebed/shared';
-import PageHeader from '@/components/ui/PageHeader.vue';
+import PageHero from '@/components/ui/PageHero.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import AgentAvatar from '@/components/ai/AgentAvatar.vue';
@@ -79,13 +79,13 @@ async function savePrices() {
 
 <template>
   <div class="p-6 lg:p-8 max-w-[1180px] mx-auto">
-    <PageHeader title="AI Performance" subtitle="How much each AI employee works, how often it succeeds, how long it takes and what it uses. Real records only." guide="aiPerformance">
+    <PageHero title="AI Performance" subtitle="How much each AI employee works, how often it succeeds, how long it takes and what it uses. Real records only." guide="aiPerformance">
       <div class="flex rounded-lg border border-line p-0.5 bg-surface">
         <button v-for="d in [1, 7, 30, 90]" :key="d" class="h-7 px-2.5 rounded-md text-[12.5px]" :class="days === d ? 'bg-brand-soft text-brand font-medium' : 'text-muted hover:text-ink'" @click="days = d">
           {{ d === 1 ? 'Today' : `${d} days` }}
         </button>
       </div>
-    </PageHeader>
+    </PageHero>
 
     <p v-if="error" class="card p-4 text-bad text-[13px] mb-6">{{ error }}</p>
     <Skeleton v-else-if="loading" kind="tiles" :rows="5" class="mb-4" />
