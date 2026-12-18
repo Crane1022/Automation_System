@@ -112,6 +112,12 @@ describe('summarizeRun (one sentence per run)', () => {
     expect(summarizeRun({ status: 'failed', errorSummary: msg, failedStepName: 'Email: Rent', steps: [step('Welcome', 'comm.gmailSend', 2), step('Email: Rent', 'comm.gmailSend', 0, 'failed')] }))
       .toMatch(/Before stopping it sent 2 emails\.$/);
   });
+
+  it('counts the emails a sending step sent before it stopped part-way (never "nothing was sent")', () => {
+    const msg = "Email Ops: Gmail: Google's sending limit for this account was still reached after waiting about 2 minutes. 37 of 100 emails were sent; email 38 and the rest were not. Run it again later, or send fewer at a time.";
+    expect(summarizeRun({ status: 'failed', errorSummary: msg, failedStepName: 'Email Ops', steps: [step('t', 'trigger.schedule', 1), step('Email Ops', 'comm.gmailSend', 0, 'failed')] }))
+      .toMatch(/ 37 emails of 100 went out before it stopped; the rest were not sent\.$/);
+  });
 });
 
 describe('runs keep a plain-language summary', () => {

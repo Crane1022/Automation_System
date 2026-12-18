@@ -439,7 +439,11 @@ function moveMissingFieldChecks(def: WorkflowDefinition, draft: DetailsDraft, an
     const moved = c.where.filter((w: any) => (w?.op === '!=' || w?.op === 'not-in') && !(sample?.always ?? []).includes(String(w.field)));
     if (!moved.length) continue;
     c.where = c.where.filter((w: any) => !moved.includes(w));
-    const conditions = moved.map((w: any) => ({ left: `{{ $json.${w.field} }}`, operator: 'notEquals', right: String(w.value ?? '') }));
+    const conditions: { left: string; operator: string; right?: string }[] = moved.map((w: any) => ({ left: `{{ $json.${w.field} }}`, operator: 'notEquals', right: String(w.value ?? '') }));
+    // The "done" field is new, so on the first run every old record looks not-done. Only recent records are
+    // taken (as far back as the schedule reaches), so turning it on doesn't email or update years of records.
+    const createdField = (sample?.always ?? []).find((f) => /^(createdAt|created_at|created|bookedAt|bookingDate|dateCreated)$/i.test(f));
+    if (createdField) conditions.push({ left: `{{ $json.${createdField} }}`, operator: 'withinLastDays', right: String(lookBackDays(def)) });
     const nextIds = def.connections.filter((x) => x.source === r.id).map((x) => x.target);
     const filter = nextIds.length === 1 ? def.nodes.find((n) => n.id === nextIds[0] && n.type === 'logic.filter') : undefined;
     if (filter) {
@@ -463,6 +467,17 @@ function moveMissingFieldChecks(def: WorkflowDefinition, draft: DetailsDraft, an
   void answers;
 }
 
+/** How many days back a run should look so nothing between two runs is missed: a day for daily (or more often), a week for weekly, a month for monthly. */
+function lookBackDays(def: WorkflowDefinition): number {
+  const t = def.nodes.find((n) => n.type === 'trigger.schedule');
+  const cron = String((t?.config as any)?.cron ?? '').trim().split(/\s+/);
+  if ((t?.config as any)?.mode === 'cron' && cron.length >= 5) {
+    if (cron[2] !== '*' && !cron[2]!.startsWith('*/')) return 31;
+    if (cron[4] !== '*') return 7;
+  }
+  return 1;
+}
+
 function uniqueName(def: WorkflowDefinition, name: string) {
   let n = name;
   for (let i = 2; def.nodes.some((x) => x.name === n); i++) n = `${name} ${i}`;
@@ -472,6 +487,18 @@ function uniqueName(def: WorkflowDefinition, name: string) {
 /* ======================================================================= saving */
 
 /** A short, true note on a finished draft: built only from the definition, never written by the AI. */
+/** Says so on the note when the run only takes recent records (see moveMissingFieldChecks). */
+function recentOnlyLine(def: WorkflowDefinition): string[] {
+  for (const n of def.nodes) {
+    const c = ((n.config as any)?.conditions ?? []).find((x: any) => x?.operator === 'withinLastDays');
+    if (n.type === 'logic.filter' && c) {
+      const days = Number(c.right);
+      return [`Only records created ${days === 1 ? 'today or yesterday' : `in the last ${days} days`} are picked, so old records are left alone. Change it in "${n.name}".`, ''];
+    }
+  }
+  return [];
+}
+
 /** Steps in the order they run (breadth-first from the steps nothing leads into); unconnected ones last. */
 function inRunOrder(def: WorkflowDefinition): WorkflowNode[] {
   const into = new Set(def.connections.map((c) => c.target));
@@ -501,6 +528,7 @@ export function doneNote(description: string, def: WorkflowDefinition, who: stri
     'Steps:',
     ...inRunOrder(def).map((n, i) => `${i + 1}. ${n.name}`),
     '',
+    ...recentOnlyLine(def),
     'Ready to publish. Tip: use "Run once" first to see it work on real data.',
   ];
   return { id: 'ai-guide', text: lines.join('\n').slice(0, 5000), position: { x: -40, y: -300 }, width: 420, height: 240, color: 'yellow' };

@@ -32,9 +32,80 @@ async function gmail(ctx: NodeExecutionContext<any>, accessToken: string, method
   }
   if (res.status >= 400) {
     const msg = data?.error?.message ?? `HTTP ${res.status}`;
-    throw new NodeError(`Gmail: ${msg}`, { code: 'GMAIL_ERROR', retryable: res.status === 429 || res.status >= 500 });
+    const err = new NodeError(`Gmail: ${msg}`, { code: 'GMAIL_ERROR', retryable: res.status === 429 || res.status >= 500 });
+    if (isSlowDown(res.status, data)) (err as SlowDown).slowDown = { retryAfterMs: retryAfterMs(res.headers) };
+    throw err;
   }
   return data;
+}
+
+/* ---------------------------------------------------------------- sending pace */
+
+type SlowDown = NodeError & { slowDown?: { retryAfterMs: number | null } };
+
+/**
+ * Google's "slow down" answers: 429, or 403 with a rate-limit reason ("Quota exceeded for quota metric
+ * 'Total Query Cost' … per minute per user", rateLimitExceeded, userRateLimitExceeded).
+ * Gmail refused the request, so nothing was sent — sending that one email again cannot send it twice.
+ * (A 5xx is different: the email may have gone out, so it is never re-sent.)
+ */
+function isSlowDown(status: number, data: any): boolean {
+  if (status === 429) return true;
+  if (status !== 403) return false;
+  const reasons = [...(data?.error?.errors ?? []).map((e: any) => String(e?.reason ?? '')), ...(data?.error?.details ?? []).map((d: any) => String(d?.reason ?? ''))];
+  return reasons.some((r) => /rateLimitExceeded|userRateLimitExceeded|RATE_LIMIT_EXCEEDED|quotaExceeded/i.test(r)) || /quota exceeded|rate limit/i.test(String(data?.error?.message ?? ''));
+}
+
+function retryAfterMs(headers: Record<string, string> | undefined): number | null {
+  const raw = headers?.['retry-after'] ?? headers?.['Retry-After'];
+  const v = raw;
+  if (!v) return null;
+  const secs = Number(v);
+  if (Number.isFinite(secs)) return Math.max(0, secs * 1000);
+  const at = Date.parse(v);
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : null;
+}
+
+/**
+ * How fast one Gmail step sends. Google allows a Google account about 15 000 "units" a minute and an email
+ * costs 100, so ~150 emails a minute in total — shared with every other workflow sending from that account.
+ * A short gap between emails keeps a big batch under that; when Google still says "slow down", the step waits
+ * and sends that same email again (it was refused, not sent). Tests set these to 0.
+ */
+export const gmailSendPace = { gapMs: 450, waitsMs: [5_000, 15_000, 30_000, 60_000] };
+
+function wait(ms: number, signal?: AbortSignal) {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason ?? new Error('Stopped'));
+    const t = setTimeout(() => (signal?.removeEventListener('abort', stop), resolve()), ms);
+    const stop = () => (clearTimeout(t), reject(signal?.reason ?? new Error('Stopped')));
+    signal?.addEventListener('abort', stop, { once: true });
+  });
+}
+
+/** Sends one email; when Gmail says "slow down", waits and tries that email again (up to 4 times, about 2 minutes). */
+async function sendPaced(ctx: NodeExecutionContext<any>, accessToken: string, raw: string, index: number, total: number) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await gmail(ctx, accessToken, 'POST', '/messages/send', { raw });
+    } catch (err) {
+      const slow = (err as SlowDown).slowDown;
+      const planned = gmailSendPace.waitsMs[attempt];
+      if (!slow || planned === undefined) {
+        if (slow) {
+          throw new NodeError(
+            `Gmail: Google's sending limit for this account was still reached after waiting about ${Math.round(gmailSendPace.waitsMs.reduce((a, b) => a + b, 0) / 60000)} minutes. ${index} of ${total} emails were sent; email ${index + 1} and the rest were not. Run it again later, or send fewer at a time.`,
+            { code: 'GMAIL_RATE_LIMIT', retryable: false },
+          );
+        }
+        throw err;
+      }
+      const ms = Math.min(Math.max(slow.retryAfterMs ?? planned, planned), 120_000);
+      ctx.log(`Gmail asked to slow down — waiting ${Math.round(ms / 1000)}s, then sending email ${index + 1} of ${total} again (it was not sent).`);
+      await wait(ms, ctx.signal);
+    }
+  }
 }
 
 /** Encodes a header value with RFC 2047 when it contains non-ASCII characters. */
@@ -124,6 +195,7 @@ export const gmailSend = defineNode({
       '### Gmail Send Email',
       'Sends **one email per incoming item** from the connected account.',
       'Automatic retry is off on purpose so a guest never receives the same email twice.',
+      'Big batches are paced (a short pause between emails). When Google says the account is sending too fast, the step waits and sends that same email again: Google refused it, so it cannot arrive twice.',
       'Gmail limits sending (about 2 000 messages/day for Workspace, 500 for personal accounts).',
     ].join('\n'),
   },
@@ -178,7 +250,17 @@ export const gmailSend = defineNode({
         out.push({ json: c.keepItem ? { ...ctx.items[i]!.json, ...note } : { to: realTo, ...note } });
         continue;
       }
-      const res = await gmail(ctx, accessToken, 'POST', '/messages/send', { raw: Buffer.from(mime, 'utf8').toString('base64url') });
+      if (i > 0) await wait(gmailSendPace.gapMs, ctx.signal);
+      let res: any;
+      try {
+        res = await sendPaced(ctx, accessToken, Buffer.from(mime, 'utf8').toString('base64url'), i, ctx.items.length);
+      } catch (err) {
+        // Emails already sent in this step can't be taken back: say how many, so the run summary doesn't claim nothing was sent.
+        if (i > 0 && err instanceof NodeError && err.code !== 'GMAIL_RATE_LIMIT') {
+          throw new NodeError(`${err.message} — ${i} of ${ctx.items.length} emails were sent before this; the rest were not.`, err.options);
+        }
+        throw err;
+      }
       // “preview” (1 Dec 2026): the email as sent, for the execution page's Preview tab. No line can be joined to it.
       // Passcodes and other secret-looking values of the item are hidden, as in the rest of the run log.
       const bodyText = maskSecretValues(String(c.body ?? ''), ctx.items[i]!.json);

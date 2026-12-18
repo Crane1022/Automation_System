@@ -14,6 +14,10 @@ export function groupChatsRouter(ctx: AppContext) {
     res.status(201).json(await svc.create(req.user!, body.title, body.agentIds));
   }));
   r.get('/:id', ah(async (req, res) => res.json(await svc.get(req.user!, req.params.id))));
+  r.patch('/:id', ah(async (req, res) => {
+    const body = z.object({ title: z.string().max(200) }).parse(req.body);
+    res.json(await svc.rename(req.user!, req.params.id, body.title));
+  }));
   r.delete('/:id', ah(async (req, res) => {
     await svc.delete(req.user!, req.params.id);
     res.status(204).end();

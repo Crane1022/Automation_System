@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { ArrowLeft, ArrowRight, Check, ClipboardCheck, MessagesSquare, Trash2, Plus, RotateCcw, Scale, Send, ShieldQuestion, Sparkles, Square, Users } from '@lucide/vue';
+import { ArrowLeft, ArrowRight, Check, ClipboardCheck, MessagesSquare, Pencil, Trash2, Plus, RotateCcw, Scale, Send, ShieldQuestion, Sparkles, Square, Users, X } from '@lucide/vue';
 import { AI_SERVICE_INFO, type AgentSummary, type AssistantChat, type AssistantMessage, type GroupChatMode } from '@widebed/shared';
 import PageHero from '@/components/ui/PageHero.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
@@ -120,6 +120,59 @@ async function removeGroup(g: Pick<AssistantChat, 'chatId' | 'title'>) {
     if (chatId.value === g.chatId) router.push('/ai-group');
   } catch (err) {
     toastError(err);
+  }
+}
+
+/* ---------------------------------------------------------------- new group / rename */
+const nameInput = ref<HTMLInputElement | null>(null);
+const newForm = ref<HTMLElement | null>(null);
+const flashForm = ref(false);
+
+/** "Start a new group" in the rail: opens the form (also when it is already open), puts the cursor in the name box and points at it. */
+async function newGroup() {
+  if (chatId.value) await router.push('/ai-group');
+  await nextTick();
+  newForm.value?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  nameInput.value?.focus();
+  flashForm.value = false;
+  await nextTick();
+  flashForm.value = true;
+  setTimeout(() => (flashForm.value = false), 1200);
+}
+
+const renamingId = ref<string | null>(null);
+const renameWhere = ref<'rail' | 'header'>('rail');
+const renameText = ref('');
+const renaming = ref(false);
+
+function beginRename(g: Pick<AssistantChat, 'chatId' | 'title'>, where: 'rail' | 'header') {
+  renamingId.value = g.chatId;
+  renameWhere.value = where;
+  renameText.value = g.title;
+  nextTick(() => (document.getElementById(`gc-rename-${where}`) as HTMLInputElement | null)?.select());
+}
+
+function cancelRename() {
+  renamingId.value = null;
+}
+
+async function saveRename() {
+  const id = renamingId.value;
+  if (!id || renaming.value) return;
+  const text = renameText.value.replace(/\s+/g, ' ').trim();
+  const g = groups.value.find((x) => x.chatId === id);
+  const was = g?.title ?? (chat.value?.chatId === id ? chat.value.title : '');
+  if (!text || text === was) return cancelRename();
+  renaming.value = true;
+  try {
+    const out = await api<{ title: string }>(`/group-chats/${id}`, { method: 'PATCH', body: { title: text } });
+    if (g) g.title = out.title;
+    if (chat.value?.chatId === id) chat.value.title = out.title;
+    renamingId.value = null;
+  } catch (err) {
+    toastError(err);
+  } finally {
+    renaming.value = false;
   }
 }
 
@@ -262,14 +315,26 @@ async function send() {
   mentionQuery.value = null;
   if (box.value) box.value.style.height = 'auto';
   sending.value = true;
+  // Show the message and the "group is talking" indicator right away, instead of waiting on the
+  // round trip — the reply is what takes time, not sending; a quiet request skips the top-of-page
+  // progress bar, since the chat itself already shows it is working.
+  const now = new Date().toISOString();
+  const optimistic: AssistantMessage = { messageId: `pending-${now}`, chatId: chatId.value, role: 'user', text, status: 'done', steps: [], createdAt: now, updatedAt: now };
+  messages.value.push(optimistic);
+  if (chat.value) chat.value.status = 'running';
+  await nextTick(() => { if (list.value) list.value.scrollTop = list.value.scrollHeight; });
   try {
     await api(`/group-chats/${chatId.value}/messages`, {
       method: 'POST',
+      quiet: true,
       body: { text, mode: mode.value, respondentIds: respondents.value.length ? respondents.value : undefined },
     });
     await loadChat();
     startPolling();
   } catch (err) {
+    messages.value = messages.value.filter((m) => m.messageId !== optimistic.messageId);
+    if (chat.value) chat.value.status = 'idle';
+    input.value = text;
     toastError(err);
   } finally {
     sending.value = false;
@@ -363,7 +428,7 @@ onBeforeUnmount(stopPolling);
       <!-- ================================================================ groups rail (always beside the chat) -->
       <aside class="gc-rail card" :class="chatId ? 'hidden lg:flex' : 'flex'" aria-label="Your groups">
         <div class="p-3 border-b border-line">
-          <RouterLink to="/ai-group" class="gc-new" :aria-current="!chatId ? 'page' : undefined"><Plus class="size-4" />Start a new group</RouterLink>
+          <button type="button" class="gc-new w-full" :aria-current="!chatId ? 'page' : undefined" @click="newGroup"><Plus class="size-4" />Start a new group</button>
         </div>
         <div class="flex-1 min-h-0 overflow-y-auto p-2">
           <h2 class="section-label px-2 pt-2">Your groups</h2>
@@ -371,13 +436,23 @@ onBeforeUnmount(stopPolling);
           <p v-else-if="!groups.length" class="px-2 pb-2 text-[12.5px] text-subtle">No groups yet. Start one to put 2 to 4 AI employees in one room.</p>
           <ul v-else class="space-y-0.5">
             <li v-for="g in groups" :key="g.chatId" class="gc-group relative" :class="{ 'is-active': g.chatId === chatId }">
-              <RouterLink :to="`/ai-group/${g.chatId}`" class="block rounded-xl pl-3 pr-10 py-2.5" :aria-current="g.chatId === chatId ? 'page' : undefined">
-                <span class="block text-[13px] font-semibold truncate">{{ g.title }}</span>
-                <span class="flex items-center gap-1.5 text-[12px] mt-0.5" :class="railLine(g).cls">
-                  <span v-if="railLine(g).dot" class="size-1.5 rounded-full shrink-0" :class="railLine(g).dot" />{{ railLine(g).text }}
-                </span>
-              </RouterLink>
-              <button type="button" class="del absolute right-1.5 top-2 btn-icon size-7 rounded-lg text-subtle hover:text-bad hover:bg-bad-soft" :title="`Delete “${g.title}”`" :aria-label="`Delete ${g.title}`" @click="removeGroup(g)"><Trash2 class="size-3.5" /></button>
+              <form v-if="renamingId === g.chatId && renameWhere === 'rail'" class="flex items-center gap-1 px-2 py-2" @submit.prevent="saveRename">
+                <input id="gc-rename-rail" v-model="renameText" class="input h-8 flex-1 min-w-0 text-[13px]" maxlength="80" aria-label="Group name" :disabled="renaming" @keydown.esc.prevent="cancelRename" @blur="saveRename" />
+                <button type="submit" class="btn-icon size-7 rounded-lg text-ok" title="Save name" aria-label="Save name" @mousedown.prevent><Check class="size-3.5" /></button>
+                <button type="button" class="btn-icon size-7 rounded-lg text-subtle" title="Cancel" aria-label="Cancel renaming" @mousedown.prevent @click="cancelRename"><X class="size-3.5" /></button>
+              </form>
+              <template v-else>
+                <RouterLink :to="`/ai-group/${g.chatId}`" class="block rounded-xl pl-3 pr-[68px] py-2.5" :aria-current="g.chatId === chatId ? 'page' : undefined">
+                  <span class="block text-[13px] font-semibold truncate">{{ g.title }}</span>
+                  <span class="flex items-center gap-1.5 text-[12px] mt-0.5" :class="railLine(g).cls">
+                    <span v-if="railLine(g).dot" class="size-1.5 rounded-full shrink-0" :class="railLine(g).dot" />{{ railLine(g).text }}
+                  </span>
+                </RouterLink>
+                <div class="gc-acts absolute right-1.5 top-2 flex items-center gap-0.5">
+                  <button type="button" class="btn-icon size-7 rounded-lg text-subtle hover:text-ink hover:bg-surface-2" :title="`Rename “${g.title}”`" :aria-label="`Rename ${g.title}`" @click="beginRename(g, 'rail')"><Pencil class="size-3.5" /></button>
+                  <button type="button" class="btn-icon size-7 rounded-lg text-subtle hover:text-bad hover:bg-bad-soft" :title="`Delete “${g.title}”`" :aria-label="`Delete ${g.title}`" @click="removeGroup(g)"><Trash2 class="size-3.5" /></button>
+                </div>
+              </template>
             </li>
           </ul>
         </div>
@@ -390,13 +465,13 @@ onBeforeUnmount(stopPolling);
         <div v-else-if="agents.length < 2" class="card">
           <EmptyState :icon="Users" title="Not enough AI employees yet" text="An Admin needs to switch on at least 2 AI employees, each connected to an AI provider, before a group chat can start." />
         </div>
-        <section v-else class="card overflow-hidden">
+        <section v-else ref="newForm" class="card overflow-hidden gc-form" :class="{ 'is-flash': flashForm }">
           <div class="px-5 pt-5 pb-4 border-b border-line flex flex-wrap items-end gap-4 justify-between">
             <div>
               <h2 class="text-[15px] font-semibold flex items-center gap-2"><Plus class="size-4 text-brand" />Start a new group</h2>
               <p class="text-[12.5px] text-subtle mt-1">Tip: mix different AIs (e.g. one Claude, one ChatGPT, one Gemini) for a livelier discussion.</p>
             </div>
-            <input v-model="title" class="input max-w-[280px]" placeholder="Group name (optional)" maxlength="80" />
+            <input ref="nameInput" v-model="title" class="input max-w-[280px]" placeholder="Group name (optional)" maxlength="80" aria-label="Group name (optional)" />
           </div>
           <div class="p-5 grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
             <button
@@ -440,7 +515,15 @@ onBeforeUnmount(stopPolling);
             <span v-for="a in roster" :key="a.agentId" class="rounded-full ring-2 ring-surface"><AgentAvatar :avatar="a.avatar" :color="a.color" :size="30" :muted="a.status !== 'active'" /></span>
           </div>
           <div class="min-w-0 flex-1">
-            <h1 class="text-[15px] font-semibold truncate">{{ chat?.title ?? 'AI Group Chat' }}</h1>
+            <form v-if="chat && renamingId === chat.chatId && renameWhere === 'header'" class="flex items-center gap-1 max-w-[360px]" @submit.prevent="saveRename">
+              <input id="gc-rename-header" v-model="renameText" class="input h-8 flex-1 min-w-0 text-[14px]" maxlength="80" aria-label="Group name" :disabled="renaming" @keydown.esc.prevent="cancelRename" @blur="saveRename" />
+              <button type="submit" class="btn-icon size-7 rounded-lg" title="Save name" aria-label="Save name" @mousedown.prevent><Check class="size-3.5" /></button>
+              <button type="button" class="btn-icon size-7 rounded-lg" title="Cancel" aria-label="Cancel renaming" @mousedown.prevent @click="cancelRename"><X class="size-3.5" /></button>
+            </form>
+            <div v-else class="flex items-center gap-1 min-w-0">
+              <h1 class="text-[15px] font-semibold truncate">{{ chat?.title ?? 'AI Group Chat' }}</h1>
+              <button v-if="chat" type="button" class="btn-icon size-7 rounded-lg shrink-0 opacity-80 hover:opacity-100" title="Rename this group" aria-label="Rename this group" @click="beginRename(chat, 'header')"><Pencil class="size-3.5" /></button>
+            </div>
             <div class="text-[11.5px] text-subtle truncate">{{ roster.map((a) => `${a.name} (${providerShort(a)})`).join(' · ') }}</div>
           </div>
           <span v-if="chat" class="pill" :class="statusInfo.cls"><span class="size-1.5 rounded-full" :class="statusInfo.dot" />{{ statusInfo.text }}</span>
@@ -667,9 +750,11 @@ onBeforeUnmount(stopPolling);
 .gc-group > a:hover { background: var(--color-surface-2); }
 .gc-group > a:focus-visible { outline: 2px solid var(--color-brand); outline-offset: -2px; }
 .gc-group.is-active > a { background: var(--color-brand-soft); box-shadow: inset 3px 0 0 var(--color-brand); }
-.gc-group .del { opacity: 0; transition: opacity 0.15s; }
-.gc-group:hover .del, .gc-group .del:focus-visible, .gc-group.is-active .del { opacity: 1; }
-@media (hover: none) { .gc-group .del { opacity: 1; } }
+.gc-group .gc-acts { opacity: 0.45; transition: opacity 0.15s; }
+.gc-group:hover .gc-acts, .gc-group .gc-acts:focus-within, .gc-group.is-active .gc-acts { opacity: 1; }
+@media (hover: none) { .gc-group .gc-acts { opacity: 1; } }
+.gc-form { transition: box-shadow 0.3s; }
+.gc-form.is-flash { box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-brand) 35%, transparent); }
 
 /* thread layout */
 .gc-shell { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }

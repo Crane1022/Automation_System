@@ -356,7 +356,14 @@ export function summarizeRun(input: { status: 'success' | 'failed' | 'cancelled'
   if (input.status === 'cancelled') return work.text ? `Cancelled. Before that it ${lowerFirst(work.text)}.` : 'Cancelled before anything was sent.';
   const why = explainError(input.errorSummary);
   const where = input.failedStepName ? `Stopped at “${input.failedStepName}”: ` : 'Stopped: ';
-  const after = work.sentSomething ? ` Before stopping it ${lowerFirst(work.text)}.` : ' Nothing was sent or changed.';
+  // A sending step that stopped part-way says in its error how many went out ("12 of 40 emails were sent").
+  const partial = /(\d+) of (\d+) emails were sent/.exec(input.errorSummary ?? '');
+  const partly = partial && Number(partial[1]) > 0 ? `${plural(Number(partial[1]), 'email', 'emails')} of ${partial[2]} went out before it stopped` : '';
+  const after = work.sentSomething
+    ? ` Before stopping it ${lowerFirst(work.text)}${partly ? `, and ${partly}` : ''}.`
+    : partly
+      ? ` ${partly.charAt(0).toUpperCase()}${partly.slice(1)}; the rest were not sent.`
+      : ' Nothing was sent or changed.';
   return `${where}${lowerFirst(why.title)}.${after}`;
 }
 

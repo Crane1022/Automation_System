@@ -2,11 +2,11 @@
      Paste the same code into the footer of BOTH websites (WordPress: Appearance › Theme File Editor footer, or a
      "header and footer scripts" plugin). Replace the old Shortzy code, so only one chat button shows.
      Card links open on the website the visitor is on: the workflow switches them, nothing to change here.
-     If you imported "AI Chatbot - Shortzy KLShortStay v2" as a NEW workflow, paste its webhook URL below. -->
+     BOTH websites must use the SAME webhook URL (one Shortzy workflow). If you import a new copy, paste its webhook URL below on both sites. -->
 
 <script>
   window.WidebedChat = {
-    webhook: "https://widebed-automation.vercel.app/api/hooks/Elvz9g6TOTkxnPL1VjVbfbLFD2p9Bblq",
+    webhook: "https://widebed-automation.vercel.app/api/hooks/Dfl5hdMg2iFB2bjxlzZPGUsJuFQo1Qu8",
     title: "Shortzy",
     avatar: "https://images.leadconnectorhq.com/image/f_webp/q_100/r_180/u_https://assets.cdn.filesafe.space/urgz3ehyjizBb14KYhgn/media/674449ae0a931232276f55b5.png",
     color: "#08a0a0",      // header start, buttons, links
@@ -23,6 +23,8 @@
     country: "+60",
     idleMinutes: 5,
     endedText: "Your chat has ended",
+    endedNote: "Thanks for chatting with KL Short Stay!",
+    phoneHint: "",         // no "(the one on your booking)": most visitors have no booking yet
     subtitle: "Online now",
     emailRequired: true,
     note: "We use these details only to help you."
@@ -74,6 +76,9 @@
     primaryOption: /^(true|1|yes)$/i.test(opt('primaryOption', 'false')),
     // 16 Dec 2026: 'cool' = white chat with grey-blue lines and grey bot bubbles (Shortzy); 'warm' (default) = Willow's cream look.
     tone: opt('tone', 'warm') === 'cool' ? 'cool' : 'warm',
+    // 18 Dec 2026: the line on the "Chat ended" screen, and the hint beside "Phone number" in the details form.
+    endedNote: opt('endedNote', 'Thanks for chatting with Widebed!'),
+    phoneHint: o.phoneHint === undefined || o.phoneHint === null ? '(the one on your booking)' : String(o.phoneHint).slice(0, 60),
     // 16 Dec 2026: true = each message also carries the last 30 messages of this chat (transcript), so a lead can keep the conversation.
     sendTranscript: /^(true|1|yes)$/i.test(opt('sendTranscript', 'false')),
     // Tap-able choices under the welcome message (each sends its text as the visitor's message).
@@ -174,7 +179,7 @@
     '.newc span{font-size:16px}.newc button{align-self:flex-start;border:0;background:none;padding:6px 0;font-size:11px;font-weight:700;letter-spacing:.06em;color:' + cfg.color + ';cursor:pointer}' +
     '.places{flex:none;align-self:stretch;display:flex;gap:10px;overflow-x:auto;padding:2px 2px 8px;scroll-snap-type:x mandatory;scrollbar-width:thin;animation:pop .25s ease both}' +
     '.pc{flex:0 0 220px;scroll-snap-align:start;background:#fff;border:1px solid #f0e4da;border-radius:14px;overflow:hidden;text-decoration:none;color:#1f1a17;display:flex;flex-direction:column;box-shadow:0 2px 8px rgba(60,30,10,.06);transition:transform .15s}.pc:hover{transform:translateY(-2px)}' +
-    '.places.one .pc{flex-basis:100%}.pc img{width:100%;height:132px;object-fit:cover;display:block;background:#f3ebe4}' +
+    '.pc .nopic{display:grid;place-items:center;height:132px;padding:0;background:' + cfg.bubble + ';color:#fff;font-size:15px;font-weight:700;opacity:.85}.places.one .pc{flex-basis:100%}.pc img{width:100%;height:132px;object-fit:cover;display:block;background:#f3ebe4}' +
     '.pc b{font-size:13.5px;line-height:1.35;padding:9px 11px 0}.pc span{font-size:12px;color:#6b5e55;padding:3px 11px 0}' +
     '.pc i{font-style:normal;font-size:12.5px;font-weight:700;color:' + cfg.color + ';padding:8px 11px 10px;margin-top:auto}' +
     '.pc .pr{color:#1f1a17;font-size:12.5px;padding:2px 11px 0}.pc .ft{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:auto;padding:8px 11px 10px}.pc .ft i{padding:0;margin:0}.pc .ft small{font-size:11px;color:#6b5e55;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
@@ -202,7 +207,7 @@
     '.details .row{display:flex;gap:6px}.details .row select{width:108px;flex:none}.details .bad{border-color:#d93025}.details .msg{color:#a3271f;font-size:12px}.details .msg:empty{display:none}' +
     '.details .go{border:0;border-radius:24px;padding:13px;min-height:46px;background:' + grad + ';color:#fff;font-weight:500;font-size:15px;cursor:pointer}.details .go:disabled{opacity:.6;cursor:default}' +
     '.details .fine{font-size:12px;color:#5f6670}' +
-    '@media (max-width:480px){.panel{position:fixed;inset:0;width:100%;height:100%;max-height:none;max-width:none;border-radius:0;transform-origin:bottom center;transform:translateY(40px)}.panel.open{transform:none}}' +
+    '@media (max-width:480px){.btn.open{display:none}.panel{position:fixed;inset:0;width:100%;height:100%;max-height:none;max-width:none;border-radius:0;transform-origin:bottom center;transform:translateY(40px)}.panel.open{transform:none}}' +
     '</style>' +
     '<div class="panel" role="dialog" aria-label="' + esc(cfg.title) + '">' +
     '<div class="head">' + avatarHtml + '<div class="who"><b class="ttl">' + esc(cfg.title) + '</b>' +
@@ -212,7 +217,7 @@
     '<div class="details" aria-label="Your details"><p>' + esc(cfg.detailsTitle) + '</p><div class="dcard">' +
     '<div class="dhead"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Your details</div>' +
     '<div><label for="wb-name">Name *</label><input id="wb-name" class="f-name" autocomplete="name" maxlength="80" placeholder="Your full name"></div>' +
-    '<div><label for="wb-phone">Phone number * <span style="font-weight:400;color:#6b7480">(the one on your booking)</span></label><div class="row"><select class="f-cc" aria-label="Country code">' +
+    '<div><label for="wb-phone">Phone number *' + (cfg.phoneHint ? ' <span style="font-weight:400;color:#6b7480">' + esc(cfg.phoneHint) + '</span>' : '') + '</label><div class="row"><select class="f-cc" aria-label="Country code">' +
     COUNTRIES.map(function (c) { return '<option value="' + c[0] + '"' + (c[0] === cfg.country ? ' selected' : '') + '>' + (c[1] ? c[1] + ' ' : '') + c[0] + '</option>'; }).join('') +
     '</select><input id="wb-phone" class="f-phone" type="tel" inputmode="tel" autocomplete="tel-national" maxlength="20" placeholder="12 345 6789"></div></div>' +
     '<div><label for="wb-email">Email address ' + (cfg.emailRequired ? '*' : '<span style="font-weight:400;color:#6b7480">(optional)</span>') + '</label><input id="wb-email" class="f-email" type="email" autocomplete="email" maxlength="120" placeholder="you@example.com"></div>' +
@@ -250,6 +255,7 @@
   // ---------- [[ask: …]] forms from the bot ----------
   var ASK = /\[\[\s*ask\s*:\s*([\s\S]*?)\]\]/i;
   var TYPES = ['date', 'time', 'number', 'email', 'phone', 'long'];
+  function todayIso() { var t = new Date(); return t.getFullYear() + '-' + ('0' + (t.getMonth() + 1)).slice(-2) + '-' + ('0' + t.getDate()).slice(-2); }
   function parseField(raw) {
     var s = String(raw).trim();
     if (!s) return null;
@@ -307,8 +313,12 @@
     var list = [];
     var rest = String(text).replace(PLACE, function (all, inner) {
       var p = inner.split('|').map(function (s) { return s.trim(); });
-      if (p.length >= 3 && p[0] && PLACE_OK.test(p[1]) && PLACE_OK.test(p[2])) {
-        list.push({ name: p[0].slice(0, 90), img: p[1], url: p[2], area: (p[3] || '').slice(0, 60), price: (p[4] || '').slice(0, 60) });
+      // 18 Dec 2026: the photo is the first part that is a web address, so a name that contains "|" still works.
+      var at = -1;
+      for (var i = 1; i < p.length - 1; i++) if (PLACE_OK.test(p[i]) && PLACE_OK.test(p[i + 1])) { at = i; break; }
+      if (at > 0) {
+        var nm = p.slice(0, at).join(' | ');
+        if (nm) list.push({ name: nm.slice(0, 90), img: p[at], url: p[at + 1], area: (p[at + 2] || '').slice(0, 60), price: (p[at + 3] || '').slice(0, 60) });
       }
       return '';
     });
@@ -329,11 +339,12 @@
       img.src = pl.img;
       img.alt = pl.name;
       img.loading = 'lazy';
-      // A photo that doesn't load means a wrong (made-up) link: hide that whole card.
+      // 18 Dec 2026: a photo that doesn't load (a wrong photo address) leaves the card and its link; a plain tile shows instead.
       img.addEventListener('error', function () {
-        a.remove();
-        if (!box.children.length) box.remove();
-        else box.classList.toggle('one', box.children.length === 1);
+        var tile = document.createElement('span');
+        tile.className = 'nopic';
+        tile.textContent = cfg.title;
+        if (img.parentNode) img.parentNode.replaceChild(tile, img);
       });
       img.addEventListener('load', function () { log.scrollTop = log.scrollHeight; });
       var b = document.createElement('b');
@@ -421,6 +432,8 @@
         el = document.createElement(f.type === 'long' ? 'textarea' : 'input');
         if (f.type !== 'long') el.type = { date: 'date', time: 'time', number: 'number', email: 'email' }[f.type] || 'text';
         if (f.type === 'number') { el.min = '0'; el.inputMode = 'numeric'; }
+        // 18 Dec 2026: a required date (e.g. the search form's check-in) can't be in the past.
+        if (f.type === 'date' && !f.optional) el.min = todayIso();
         if (f.type === 'email' && profile && /email/i.test(f.label)) el.value = profile.email || '';
         if (f.type === 'text' && profile && /^(full )?name$/i.test(f.label)) el.value = profile.name || '';
         el.maxLength = f.type === 'long' ? 1000 : 200;
@@ -434,6 +447,7 @@
         else v = el.value.trim();
         var digits = v.replace(/[^0-9]/g, '').length;
         var ok = f.optional && !v ? true : !!v && (f.type !== 'email' || /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v)) && (f.type !== 'phone' || (digits >= 8 && digits <= 16));
+        if (ok && v && f.type === 'date' && !f.optional && v < todayIso()) ok = false;
         if (el.classList) el.classList.toggle('bad', !ok);
         return { ok: ok, label: f.label, value: v };
       });
@@ -535,6 +549,7 @@
 
   /** Tap-able answer buttons; toText turns the tapped choice into the message that is sent. */
   function choiceButtons(choices, toText, pills, mainFirst) {
+    choices = choices.filter(function (c) { return !/^view\s*(&|and)?\s*book$/i.test(String(c).trim()); });
     var box = document.createElement('div');
     box.className = 'opts' + (pills ? ' pills' : '');
     choices.forEach(function (text, i) {
@@ -592,7 +607,7 @@
     card.innerHTML =
       '<div class="ok" aria-hidden="true"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>' +
       '<h3>' + esc(cfg.endedText) + '</h3>' +
-      '<p>' + esc(reason || 'Thanks for chatting with Widebed!') + '</p>' +
+      '<p>' + esc(reason || cfg.endedNote) + '</p>' +
       '<button type="button" class="go2">' + esc(profile && profile.name ? 'Continue as ' + profile.name : cfg.newChatText) + '</button>' +
       (profile ? '<button type="button" class="alt">Not you? Start as someone else</button>' : '');
     card.querySelector('.go2').addEventListener('click', function () { startView(); toggle(true); });
@@ -718,7 +733,7 @@
   function transcript() {
     return history.filter(function (h) { return h.k === 'me' || h.k === 'bot'; }).slice(-30).map(function (h) {
       var t = String(h.k === 'bot' ? unJson(h.t) : h.t)
-        .replace(/\[\[\s*place\s*:\s*([^\]]+?)\]\]/gi, function (all, inner) { var p = inner.split('|').map(function (x) { return x.trim(); }); return 'Card: ' + p[0] + (p[4] ? ' (' + p[4] + ')' : '') + (p[2] ? ' ' + p[2] : ''); })
+        .replace(/\[\[\s*place\s*:\s*([^\]]+?)\]\]/gi, function (all, inner) { var p = inner.split('|').map(function (x) { return x.trim(); }); var at = 1; while (at < p.length - 1 && !/^https?:\/\//.test(p[at])) at++; return 'Card: ' + p.slice(0, at).join(' | ') + (p[at + 3] ? ' (' + p[at + 3] + ')' : '') + (p[at + 1] ? ' ' + p[at + 1] : ''); })
         .replace(/\[\[\s*ask\s*:\s*([\s\S]*?)\]\]/gi, function (all, inner) {
           var fs = inner.split(/;|\n/).map(parseField).filter(Boolean);
           // One choice = tap buttons: keep the choices. Several boxes = a form: keep the box names.

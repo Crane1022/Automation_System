@@ -14,7 +14,7 @@ import type { TokenVerifier } from '../src/auth/verifier.js';
  * answer differently per AI employee, keyed off which one's identity appears in its system prompt.
  */
 
-type Brain = (prompt: string, system: string) => object;
+type Brain = (prompt: string, system: string) => object | Promise<object>;
 let brain: Brain = () => ({ answer: 'Hello!' });
 
 const verifier: TokenVerifier = { verify: async (t) => ({ uid: t.replace('tok-', ''), email: `${t}@x.com`, name: t, emailVerified: true }) };
@@ -31,7 +31,7 @@ const ctx = buildContext(
         const body = JSON.parse(init.body ?? '{}');
         const system = body.messages?.[0]?.role === 'system' ? body.messages[0].content : '';
         const prompt = body.messages?.at(-1)?.content ?? '';
-        return { status: 200, json: { model: body.model, choices: [{ message: { content: JSON.stringify(brain(prompt, system)) } }] } };
+        return { status: 200, json: { model: body.model, choices: [{ message: { content: JSON.stringify(await brain(prompt, system)) } }] } };
       },
     },
   },
@@ -95,6 +95,18 @@ describe('Creating a group chat', () => {
     // A group chat must never show up as, or be reachable through, a single-agent chat.
     expect((await request(app).get('/api/assistant/chats').set(as('it'))).body.items.find((c: any) => c.chatId === r.body.chatId)).toBeUndefined();
     expect((await request(app).get(`/api/assistant/chats/${r.body.chatId}`).set(as('it'))).status).toBe(404);
+  });
+
+  it('can be renamed by its owner (never to an empty name), and by no one else', async () => {
+    await repos.users.create({ uid: 'other', name: 'Other', email: 'other@x.com', role: 'super_admin', department: null, status: 'active', createdAt: new Date().toISOString(), lastLoginAt: null });
+    const g = (await request(app).post('/api/group-chats').set(as('it')).send({ agentIds: [agentId['Gemini Girl'], agentId['Claude Buddy']] })).body;
+    const ok = await request(app).patch(`/api/group-chats/${g.chatId}`).set(as('it')).send({ title: '  Booking   ideas  ' });
+    expect(ok.status).toBe(200);
+    expect(ok.body.title).toBe('Booking ideas');
+    expect((await request(app).get(`/api/group-chats/${g.chatId}`).set(as('it'))).body.chat.title).toBe('Booking ideas');
+    expect((await request(app).get('/api/group-chats').set(as('it'))).body.items.find((c: any) => c.chatId === g.chatId).title).toBe('Booking ideas');
+    expect((await request(app).patch(`/api/group-chats/${g.chatId}`).set(as('it')).send({ title: '   ' })).status).toBe(400);
+    expect((await request(app).patch(`/api/group-chats/${g.chatId}`).set(as('other')).send({ title: 'Mine now' })).status).toBe(404);
   });
 });
 
@@ -275,6 +287,28 @@ describe('Comparing answers (individual mode)', () => {
     expect(spoken.find((m: any) => m.agentId === agentId['Gemini Girl']).text).toBe('Gemini says 42.');
     // Claude Buddy's literal "[pass]" is posted as-is in individual mode — comparison mode never hides a reply.
     expect(spoken.find((m: any) => m.agentId === agentId['Claude Buddy']).text).toBe('[pass]');
+  });
+});
+
+describe('Stop', () => {
+  it('puts the chat back to idle instead of leaving it stuck "talking" forever', async () => {
+    const chat = (await request(app).post('/api/group-chats').set(as('it')).send({ agentIds: [agentId['Gemini Girl'], agentId['Claude Buddy']] })).body;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((res) => (release = res));
+    brain = async () => {
+      await gate;
+      return { answer: 'Hello!' };
+    };
+    const send = await request(app).post(`/api/group-chats/${chat.chatId}/messages`).set(as('it')).send({ text: 'Hi everyone' });
+    expect(send.status).toBe(202);
+    // Stop while the first colleague's reply is still in flight, then let it resolve (as the real
+    // AI call would after being aborted) and make sure the chat doesn't stay 'running' forever.
+    await new Promise((res) => setTimeout(res, 20));
+    expect((await request(app).post(`/api/group-chats/${chat.chatId}/stop`).set(as('it'))).status).toBe(200);
+    release();
+    const after = await waitIdle(chat.chatId);
+    expect(after.chat.status).toBe('idle');
+    expect(after.messages.at(-1)).toMatchObject({ status: 'stopped', text: 'Stopped.' });
   });
 });
 

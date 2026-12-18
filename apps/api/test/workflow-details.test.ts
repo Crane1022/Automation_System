@@ -109,7 +109,11 @@ describe('AI-drafted workflow details', () => {
     expect((read.config as any).where).toEqual([]);
     expect((read.config as any).orderBy).toBe('createdAt');
     const filter = definition.nodes.find((n) => n.type === 'logic.filter')!;
-    expect((filter.config as any).conditions).toEqual([{ left: '{{ $json.newBookingAlert }}', operator: 'notEquals', right: 'sent' }]);
+    // …and only records made since the last daily run, so switching it on doesn't email every old booking.
+    expect((filter.config as any).conditions).toEqual([
+      { left: '{{ $json.newBookingAlert }}', operator: 'notEquals', right: 'sent' },
+      { left: '{{ $json.createdAt }}', operator: 'withinLastDays', right: '1' },
+    ]);
     expect(definition.connections.some((c) => c.source === 'n2' && c.target === filter.id)).toBe(true);
     expect(definition.connections.some((c) => c.source === filter.id && c.target === 'n4')).toBe(true);
   });

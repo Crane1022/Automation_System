@@ -201,6 +201,15 @@ export class GroupChatService {
   }
 
   /** Deletes the group and its messages: stops it if it is talking, and withdraws a request still waiting for approval. */
+  /** Renames a group (its owner only). An empty name is refused; the list's order and its messages are left as they are. */
+  async rename(user: AppUser, chatId: string, title: string) {
+    await this.ownGroupChat(user, chatId);
+    const clean = title.replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!clean) throw badRequest('Give the group a name.');
+    await this.repos.assistant.updateChat(chatId, { title: clean });
+    return { chatId, title: clean };
+  }
+
   async delete(user: AppUser, chatId: string) {
     const chat = await this.ownGroupChat(user, chatId);
     this.running.get(chatId)?.abort();
@@ -411,22 +420,28 @@ export class GroupChatService {
         if (ended || respondents.length === 1) return;
         firstRound = 1;
       }
-      const rounds = mode === 'individual' ? 1 : MAX_ROUNDS;
-      for (let round = firstRound; round < rounds && !ended; round++) {
-        let anySpoke = false;
-        for (const agent of [...respondents]) {
-          const r = await this.turn(user, chatId, agent, roster, mode, ctrl, round, models, 'discuss');
-          if (r === 'paused' || r === 'stopped') {
-            ended = r;
-            break;
+      if (mode === 'individual') {
+        // Independent answers (nobody reads anybody else's reply, per identityFor above): run them
+        // together instead of one after another, so comparing 3-4 AIs doesn't take 3-4x as long.
+        const results = await Promise.all(respondents.map((agent) => this.turn(user, chatId, agent, roster, mode, ctrl, 0, models, 'discuss')));
+        ended = results.includes('paused') ? 'paused' : results.includes('stopped') ? 'stopped' : null;
+      } else {
+        for (let round = firstRound; round < MAX_ROUNDS && !ended; round++) {
+          let anySpoke = false;
+          for (const agent of [...respondents]) {
+            const r = await this.turn(user, chatId, agent, roster, mode, ctrl, round, models, 'discuss');
+            if (r === 'paused' || r === 'stopped') {
+              ended = r;
+              break;
+            }
+            if (r === 'spoke') {
+              anySpoke = true;
+              // A colleague @mentioned in that reply joins the discussion from the next turn on.
+              await pullInMentioned(agent);
+            }
           }
-          if (r === 'spoke') {
-            anySpoke = true;
-            // A colleague @mentioned in that reply joins the discussion from the next turn on.
-            if (mode === 'discussion') await pullInMentioned(agent);
-          }
+          if (!anySpoke && !ended) break;
         }
-        if (mode === 'discussion' && !anySpoke && !ended) break;
       }
       // Always a wrap-up (the lead may [pass] when there is nothing to sum up) — so a request to DO
       // something is never lost just because nobody could act while discussing.
@@ -436,7 +451,10 @@ export class GroupChatService {
       }
     } finally {
       this.running.delete(chatId);
-      if (!ended) await this.repos.assistant.updateChat(chatId, { status: 'idle', updatedAt: nowIso() });
+      // 'paused' already left the chat 'waiting' (see pause()); 'stopped' (Stop was pressed) has
+      // nothing further to do, so it must go back to 'idle' too, or the chat is stuck "talking"
+      // forever — rejecting every new message — until someone deletes it.
+      if (ended !== 'paused') await this.repos.assistant.updateChat(chatId, { status: 'idle', updatedAt: nowIso() });
     }
   }
 
