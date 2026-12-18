@@ -9,7 +9,11 @@ import { buildContext, startProcessing } from '../src/bootstrap.js';
 import { createApp } from '../src/create-app.js';
 import { createMemoryRepositories } from '../src/repositories/memory.js';
 import type { TokenVerifier } from '../src/auth/verifier.js';
-import { SCHEDULE_QUEUE } from '../src/services/scheduler.js';
+import { scheduleTriggerSchema } from '@widebed/nodes';
+import { SCHEDULE_QUEUE, bullJobOccurrence } from '../src/services/scheduler.js';
+import { lastRun, runDueSchedules } from '../src/services/schedule-tick.js';
+import { occurrenceKey } from '../src/services/schedule-occurrence.js';
+import { deterministicId } from '../src/lib/ids.js';
 
 /**
  * Runs only when REDIS_URL is set (e.g. REDIS_URL=redis://127.0.0.1:6379/15 npm test).
@@ -125,5 +129,57 @@ describe.skipIf(!REDIS_URL)('Redis / BullMQ mode (API + separate worker)', () =>
     await request(app).post(`/api/workflows/${id}/deactivate`).set(auth);
     expect(await keys()).not.toContain(`wf:${id}:s`);
     await q.close();
+  });
+
+  it('an interval scheduler is registered on an aligned slot, and the worker runs it under the /cron/run-schedules key', async () => {
+    const schedule = { mode: 'interval', every: 1, unit: 'minutes' };
+    const id = await create({ schemaVersion: 1, nodes: [{ id: 's', type: 'trigger.schedule', name: 'Every minute', position: { x: 0, y: 0 }, config: schedule }], connections: [] });
+    await request(app).post(`/api/workflows/${id}/publish`).set(auth);
+    const t0 = Date.now();
+    await request(app).post(`/api/workflows/${id}/activate`).set(auth);
+    const q = new Queue(SCHEDULE_QUEUE, { connection: { url: REDIS_URL } });
+    try {
+      // Registration: every 60 s, first slot is the next whole minute (not "now").
+      const sched = (await q.getJobSchedulers(0, -1)).find((s) => s.key === `wf:${id}:s`);
+      expect(sched).toBeDefined();
+      expect(sched!.every).toBe(60_000);
+      const slot = sched!.next!;
+      expect(slot % 60_000).toBe(0);
+      expect(slot).toBeGreaterThan(t0);
+      expect(slot).toBeLessThanOrEqual(Date.now() + 60_000);
+      expect(sched!.template?.data).toMatchObject({ workflowId: id, nodeId: 's', everyMs: 60_000 });
+
+      // The delayed job BullMQ generated for that slot.
+      const job = (await q.getJobs(['delayed'])).find((j) => j.id === `repeat:wf:${id}:s:${slot}`);
+      expect(job).toBeDefined();
+      expect(job!.opts.repeat?.every).toBe(60_000);
+      expect(job!.data).toMatchObject({ nodeId: 's', everyMs: 60_000 });
+      expect(job!.timestamp + (job!.opts.delay ?? 0)).toBe(slot);
+
+      const cfg = scheduleTriggerSchema.parse(schedule);
+      const tickKey = occurrenceKey('s', lastRun(cfg, slot + 30_000)!);
+      expect(bullJobOccurrence(job!).key).toBe(tickKey);
+
+      // Make it due now (before its slot): the worker process runs it, under the same key the cron link uses.
+      await job!.promote();
+      const exeId = deterministicId('exe', id, tickKey);
+      let exec = null;
+      for (let i = 0; i < 200 && !exec; i++) {
+        exec = await repos.executions.get(exeId);
+        if (!exec) await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(exec, 'worker did not start the promoted schedule job under the shared key').not.toBeNull();
+      expect(exec!.triggerType).toBe('schedule');
+      expect(exec!.triggerItems[0]!.json).toMatchObject({ scheduledFor: new Date(slot).toISOString() });
+
+      // /cron/run-schedules 30 s after the slot finds the same execution and does not start another.
+      const tick = await runDueSchedules(api, { now: slot + 30_000, catchUpMs: 3 * 3_600_000, waitMs: 0 });
+      expect(tick.runs.filter((r) => r.workflowId === id)).toEqual([expect.objectContaining({ executionId: exeId, alreadyStarted: true })]);
+      const list = await request(app).get('/api/executions').query({ workflowId: id }).set(auth);
+      expect(list.body.items).toHaveLength(1);
+    } finally {
+      await request(app).post(`/api/workflows/${id}/deactivate`).set(auth);
+      await q.close();
+    }
   });
 });

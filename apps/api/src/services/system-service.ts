@@ -4,6 +4,10 @@ import type { Repositories, StoredExecution } from '../repositories/types.js';
 import type { CredentialService } from './credential-service.js';
 
 const KEY = 'system';
+/** Lease key for a workflow's failure-alert cooldown (shared by every API / worker process). */
+export const alertCooldownKey = (workflowId: string) => `alertCooldown:${workflowId}`;
+/** After a send fails, the next failure may try again this soon (or after the cooldown, if shorter). */
+export const ALERT_RETRY_AFTER_MS = 60_000;
 
 export interface SystemServiceDeps {
   repos: Repositories;
@@ -18,9 +22,6 @@ export interface SystemServiceDeps {
  * Platform settings, failure alert emails and the Overview chart numbers.
  */
 export class SystemService {
-  /** workflowId → last alert time (ms). Per process; good enough to stop floods. */
-  private lastAlert = new Map<string, number>();
-
   constructor(private d: SystemServiceDeps) {}
 
   private now() {
@@ -37,18 +38,35 @@ export class SystemService {
     return value;
   }
 
-  /** Called by the execution service whenever a run ends as failed. Never throws. */
+  /**
+   * Called by the execution service whenever a run ends as failed. Never throws.
+   *
+   * Cooldown: at most one email per workflow per `cooldownMinutes`, across ALL processes. Each
+   * failure tries to claim a shared lease (repos.settings.claimLease, atomic in the database);
+   * only the claimer sends. The lease simply expires after the cooldown — nothing to clean up.
+   * If the send fails, the lease is shortened to ALERT_RETRY_AFTER_MS so a later failure can
+   * try again soon, without every failure in a burst hammering a broken mail connection.
+   * If the claim itself cannot be made (database error), no email is sent: a missed alert is
+   * preferred over an unbounded flood of duplicates.
+   */
   async onRunFailed(executionId: string): Promise<'sent' | 'skipped' | 'error'> {
     try {
       const exec = await this.d.repos.executions.get(executionId);
       if (!exec || exec.isTestRun) return 'skipped';
       const s = (await this.settings()).alerts;
       if (!s.enabled || !s.credentialId || !s.emails.length) return 'skipped';
-      const last = this.lastAlert.get(exec.workflowId) ?? 0;
-      if (this.now() - last < s.cooldownMinutes * 60_000) return 'skipped';
-      this.lastAlert.set(exec.workflowId, this.now());
-      const wf = await this.d.repos.workflows.get(exec.workflowId);
-      await this.d.credentials.sendSystemEmail(s.credentialId, s.emails, `Workflow failed: ${wf?.name ?? exec.workflowId}`, this.alertBody(exec, wf?.name));
+      const key = alertCooldownKey(exec.workflowId);
+      const cooldownMs = Math.max(0, s.cooldownMinutes * 60_000);
+      const claimedAt = this.now();
+      const token = await this.d.repos.settings.claimLease(key, cooldownMs, claimedAt);
+      if (!token) return 'skipped'; // another failure (maybe on another worker) already alerted
+      try {
+        const wf = await this.d.repos.workflows.get(exec.workflowId);
+        await this.d.credentials.sendSystemEmail(s.credentialId, s.emails, `Workflow failed: ${wf?.name ?? exec.workflowId}`, this.alertBody(exec, wf?.name));
+      } catch (err) {
+        await this.d.repos.settings.setLeaseExpiry(key, token, claimedAt + Math.min(cooldownMs, ALERT_RETRY_AFTER_MS)).catch(() => false);
+        throw err;
+      }
       return 'sent';
     } catch (err) {
       console.error('[alerts] could not send failure email:', (err as Error).message);

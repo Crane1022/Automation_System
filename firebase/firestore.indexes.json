@@ -427,6 +427,12 @@
       "collectionGroup": "workflowFileParts",
       "fieldPath": "data",
       "indexes": []
+    },
+    {
+      "collectionGroup": "systemLeases",
+      "fieldPath": "expireAt",
+      "ttl": true,
+      "indexes": []
     }
   ]
 }

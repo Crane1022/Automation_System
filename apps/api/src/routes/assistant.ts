@@ -1,10 +1,11 @@
 import express, { Router } from 'express';
-import { CHAT_IMAGE_LIMITS, KNOWLEDGE_LIMITS } from '@widebed/shared';
+import { CHAT_IMAGE_LIMITS, KNOWLEDGE_LIMITS, hasPermission } from '@widebed/shared';
+import { submitWorkflowDetails } from '../assistant/workflow-details.js';
 import { ExtractError, MAX_UPLOAD_BYTES, extractText } from '../services/text-extract.js';
 import { z } from 'zod';
 import type { AppContext } from '../context.js';
 import { ah } from '../middleware/errors.js';
-import { badRequest, notFound } from '../lib/http-error.js';
+import { badRequest, forbidden, notFound } from '../lib/http-error.js';
 
 /**
  * /api/assistant — the Widebed Assistant (chat bot with memory and tools).
@@ -111,6 +112,19 @@ export function assistantRouter(ctx: AppContext) {
     await svc.decide(req.user!, req.params.id, body.approve, body.confirmWord);
     await ctx.audit({ actorId: req.user!.uid, action: body.approve ? 'assistant.approve' : 'assistant.decline', resourceType: 'assistantChat', resourceId: req.params.id });
     res.status(202).json({ ok: true });
+  }));
+  /**
+   * "Build workflow" on a details card (1:1 chats and group chats alike — both live in the same chats):
+   * checks the answers against the card's own choices, fills the drafted workflow in and saves it
+   * only if it passes the same check Publish uses. See assistant/workflow-details.ts.
+   */
+  r.post('/chats/:id/messages/:messageId/workflow-details', ah(async (req, res) => {
+    const user = req.user!;
+    if (!hasPermission(user, 'workflow.create')) throw forbidden();
+    const body = z.object({ answers: z.record(z.string().max(500)).default({}) }).parse(req.body);
+    const out = await submitWorkflowDetails({ repos: ctx.repos, credentials: ctx.credentials, registry: ctx.registry }, user, req.params.id, req.params.messageId, body.answers);
+    await ctx.audit({ actorId: user.uid, action: 'workflow.create', resourceType: 'workflow', resourceId: out.workflowId, metadata: { from: 'assistant', chatId: req.params.id } });
+    res.status(201).json(out);
   }));
   r.post('/chats/:id/stop', ah(async (req, res) => {
     await svc.stop(req.user!, req.params.id);

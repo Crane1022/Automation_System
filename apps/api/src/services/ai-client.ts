@@ -60,7 +60,26 @@ export interface AiConfig {
   temperature?: number | null;
 }
 
-export async function aiComplete(
+/**
+ * Some newer models (e.g. recent OpenAI ones) only accept their default temperature and reject any
+ * other value. When that happens, retry the same request once without a temperature instead of
+ * failing the reply — the AI employee's temperature setting is only a preference.
+ */
+const TEMPERATURE_REFUSED = /temperature/i;
+async function withTemperatureFallback<T>(cfg: AiConfig, call: (c: AiConfig) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  try {
+    return await call(cfg);
+  } catch (err) {
+    if (cfg.temperature == null || signal?.aborted || !TEMPERATURE_REFUSED.test((err as Error).message ?? '')) throw err;
+    return call({ ...cfg, temperature: null });
+  }
+}
+
+export async function aiComplete(cfg: AiConfig, req: AiRequest, fetchJson: AiFetch = defaultAiFetch, signal?: AbortSignal): Promise<AiResponse> {
+  return withTemperatureFallback(cfg, (c) => aiCompleteOnce(c, req, fetchJson, signal), signal);
+}
+
+async function aiCompleteOnce(
   cfg: AiConfig,
   req: AiRequest,
   fetchJson: AiFetch = defaultAiFetch,
@@ -230,7 +249,11 @@ async function* sseData(lines: AsyncIterable<string>) {
  * Same as aiComplete, but streams: `onText` is called with the whole text so far each
  * time more arrives. Returns the finished answer with token counts.
  */
-export async function aiStream(
+export async function aiStream(cfg: AiConfig, req: AiRequest, onText: (soFar: string) => void, streamFetch: AiStreamFetch = defaultAiStreamFetch, signal?: AbortSignal): Promise<AiResponse> {
+  return withTemperatureFallback(cfg, (c) => aiStreamOnce(c, req, onText, streamFetch, signal), signal);
+}
+
+async function aiStreamOnce(
   cfg: AiConfig,
   req: AiRequest,
   onText: (soFar: string) => void,

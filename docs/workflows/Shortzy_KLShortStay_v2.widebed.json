@@ -1,0 +1,717 @@
+{
+  "format": "widebed-automation/workflow",
+  "formatVersion": 1,
+  "exportedAt": "2026-12-16T03:00:00.000Z",
+  "workflow": {
+    "name": "AI Chatbot - Shortzy KLShortStay v2",
+    "description": "Website chat box for shortstay.com.my and klshortstay.com.my (Shortzy). Five buttons: Find a place to stay (a search form), Daily, weekly or monthly, I want to list my property, FAQ and Contact our team. Shortzy recommends 2-3 places as photo cards (photos and links from the Listings tab, prices from KL Listing); every link opens on the website the visitor is chatting from. The Contact our team form becomes a PMS tenant lead (Tenant leads, source Website chat) with the visitor's contact details, what they searched for and the whole website chat.",
+    "tags": [
+      "AI",
+      "chat",
+      "KL Short Stay"
+    ],
+    "definition": {
+      "schemaVersion": 1,
+      "nodes": [
+        {
+          "id": "g1",
+          "type": "trigger.webhook",
+          "name": "Chat message",
+          "position": {
+            "x": 0,
+            "y": 240
+          },
+          "config": {
+            "method": "POST",
+            "requireSignature": false,
+            "responseMode": "reply",
+            "allowedOrigins": "https://shortstay.com.my, https://www.shortstay.com.my, https://klshortstay.com.my, https://www.klshortstay.com.my",
+            "testData": "{\n  \"action\": \"message\",\n  \"message\": \"Find a place to stay\",\n  \"sessionId\": \"test-shortzy-1\",\n  \"page\": \"https://klshortstay.com.my/\",\n  \"profile\": {\n    \"name\": \"Test Guest\",\n    \"phone\": \"+60123456789\",\n    \"phoneKey\": \"60123456789\",\n    \"countryCode\": \"+60\",\n    \"phoneNumber\": \"123456789\",\n    \"email\": \"test@example.com\"\n  }\n}"
+          }
+        },
+        {
+          "id": "g2",
+          "type": "logic.switch",
+          "name": "What did the visitor do?",
+          "position": {
+            "x": 320,
+            "y": 240
+          },
+          "config": {
+            "value": "{{ $json.body.action }}",
+            "cases": [
+              {
+                "id": "c_start",
+                "label": "start",
+                "value": "start"
+              },
+              {
+                "id": "c_message",
+                "label": "message",
+                "value": "message"
+              },
+              {
+                "id": "c_end",
+                "label": "end",
+                "value": "end"
+              }
+            ],
+            "caseSensitive": false
+          }
+        },
+        {
+          "id": "s3",
+          "type": "comm.respondWebhook",
+          "name": "Welcome",
+          "position": {
+            "x": 640,
+            "y": 0
+          },
+          "config": {
+            "bodyType": "fields",
+            "bodyFields": [
+              {
+                "key": "reply",
+                "value": "Hi {{ $json.body.profile.name }}! I’m Shortzy from KL Short Stay. How can I help you today?"
+              }
+            ],
+            "text": "",
+            "statusCode": 200
+          }
+        },
+        {
+          "id": "r1",
+          "type": "logic.switch",
+          "name": "Which button?",
+          "position": {
+            "x": 640,
+            "y": 240
+          },
+          "config": {
+            "value": "{{ ($json.body.message || '').trim().toLowerCase().startsWith('message for our team:') ? 'sent' : ($json.body.message || '').trim().toLowerCase() === 'find a place to stay' ? 'find' : (($json.body.message || '').trim().toLowerCase() === 'contact our team' || ($json.body.message || '').trim().toLowerCase().endsWith(': contact our team')) ? 'contact' : ($json.body.message || '').trim().toLowerCase() === 'faq' ? 'faq' : 'ai' }}",
+            "cases": [
+              {
+                "id": "c_find",
+                "label": "find",
+                "value": "find"
+              },
+              {
+                "id": "c_faq",
+                "label": "faq",
+                "value": "faq"
+              },
+              {
+                "id": "c_contact",
+                "label": "contact",
+                "value": "contact"
+              },
+              {
+                "id": "c_sent",
+                "label": "sent",
+                "value": "sent"
+              }
+            ],
+            "caseSensitive": false
+          },
+          "notes": "The buttons \"Find a place to stay\", \"FAQ\" and \"Contact our team\" get a fixed answer at once (no AI). The filled-in contact form (\"Message for our team: …\") goes to PMS Tenant Leads. Everything else goes to Shortzy (AI)."
+        },
+        {
+          "id": "b1",
+          "type": "comm.respondWebhook",
+          "name": "Show the search form",
+          "position": {
+            "x": 960,
+            "y": -200
+          },
+          "config": {
+            "bodyType": "fields",
+            "bodyFields": [
+              {
+                "key": "reply",
+                "value": "Great{{ (($json.body.profile && $json.body.profile.name) ? ', ' + $json.body.profile.name : '') }}! Tell me what you need and I’ll pick the best matches for you.\n[[ask: Area (choice: KLCC/Bukit Bintang/Ampang/Petaling Jaya/Cheras/Anywhere); Check-in date (date); How long (choice: A few nights/1–3 weeks/1 month+); Number of guests (number); Room type (choice: Studio/1 Bedroom/2 Bedroom/3+, optional)]]"
+              }
+            ],
+            "text": "",
+            "statusCode": 200
+          }
+        },
+        {
+          "id": "b2",
+          "type": "comm.respondWebhook",
+          "name": "Show the FAQ",
+          "position": {
+            "x": 960,
+            "y": -60
+          },
+          "config": {
+            "bodyType": "fields",
+            "bodyFields": [
+              {
+                "key": "reply",
+                "value": "Here are the questions guests ask most. Tap one, or type your own:\n[[ask: FAQ (choice: How do I pay?/Security deposit/Cancellation and refunds/Service fee/Is KL Short Stay safe?/Contact our team)]]"
+              }
+            ],
+            "text": "",
+            "statusCode": 200
+          }
+        },
+        {
+          "id": "b3",
+          "type": "comm.respondWebhook",
+          "name": "Show the contact form",
+          "position": {
+            "x": 960,
+            "y": 80
+          },
+          "config": {
+            "bodyType": "fields",
+            "bodyFields": [
+              {
+                "key": "reply",
+                "value": "Sure{{ (($json.body.profile && $json.body.profile.name) ? ', ' + $json.body.profile.name : '') }}! Leave a message below, or email us at **inquiry@shortstay.com.my**.\n[[ask: Message for our team (long); Check-in date (date, optional); Check-out date (date, optional); Best time to call (optional)]]"
+              }
+            ],
+            "text": "",
+            "statusCode": 200
+          }
+        },
+        {
+          "id": "s4",
+          "type": "ai.chatbot",
+          "name": "Shortzy answers",
+          "position": {
+            "x": 960,
+            "y": 400
+          },
+          "config": {
+            "message": "{{ $json.body.message }}",
+            "instructions": "You are **Shortzy**, the AI stay finder of **KL Short Stay** (shortstay.com.my and klshortstay.com.my): a Malaysian website for daily, weekly, monthly and flexible stays, and for owners (hosts) who want to list their property.\n\nYour main job is to help visitors find a place to stay and send them to the listing page to book. You can only reply in this chat and search the lists. You cannot book, list, call, email or message anyone, so never say you did.\n\n## 1. HOW TO THINK BEFORE EVERY REPLY (never show this)\n\n1. Read the whole message and the conversation so far. Note what you already know: area or building, check-in date, how long, number of guests, room type, budget, and why they come (work, holiday, hospital visit, family).\n2. **Never ask for something they already told you.** Never ask \"are you a guest or a host?\". Treat everyone as a guest looking for a place, unless they say they own a unit or want to list one.\n3. Ask only for what you still need, **all in one short question**, and end that reply with one `[[ask: …]]` form or tap answers. Area and how long are enough to start: don't hold back recommendations for optional details.\n4. Search the lists before you state any fact about a property.\n5. End every reply with a next step: photo cards, one question, or next-step buttons.\n\n## 2. RECOMMENDING PLACES (your most important job)\n\nWhen someone wants a place, names an area, a building or a need:\n\n1. Search **\"Listings\"** with 1–3 words: an area (KLCC, Bukit Bintang, Ampang, Cheras, Petaling Jaya, Kampung Baru, KL Sentral, Jalan Tun Razak, Johor Bahru, Selayang) or a building (NOVO, D'Majestic, Robertson, Swiss Garden, Anggun, Aria, Sky Suites, Lucentia, Fahrenheit, Royce, 183 Ampang, Three28, The Luxe, Komune, Centrestage, Lavile, Idaman, SuCasa, Flexus, Suasana, Millenia). Every word must appear in a row, so one word often works best. The Type column says Studio, 1 Bedroom, 2 Bedroom and so on.\n2. For the price, number of guests, minimum stay and stay type, search **\"KL Listing\"** with the building name. Use only rows whose Status is \"publish\". Price is per night; Monthly Price is per month when it is more than 0.\n3. Show the **best 2–3 matches, never more**. Write one short line for each on why it fits (area, size, guests, price). Then end with **one card line per place**:\n   `[[place: <Listing> | <Photo> | <Page link> | <Area> | from RM <Price> / night]]`\n   Copy Listing, Photo, Page link and Area **character by character** from the Listings row. Take the price from the KL Listing row; if you have no price, leave the last part empty. Never type, shorten or guess a link or a photo: a guessed link opens \"Page not found\".\n4. Only recommend places that have a row in Listings. If nothing fits, say so and offer the closest match (a nearby area or another room type).\n5. Match what they asked for: room type, guests (Guests column), and stay length. 30 nights or more: Monthly Stay or Flexible Stay. 7 nights or fewer: avoid places whose Min Days is 30.\n6. Prices and free dates: give only prices from the lists. For today's price and free dates, say \"tap **View & book**\".\n7. After the cards, end with 3–4 next steps that fit what you just showed, for example:\n   `[[ask: Next (choice: Cheaper options/Show studios/Try another area/Contact our team)]]`\n\n**The search form.** A message like \"Area: KLCC / Check-in date: 2027-01-05 / How long: 1 month+ / Number of guests: 2 / Room type: 1 Bedroom\" is the visitor's answer to the \"Find a place to stay\" form. Recommend straight away. \"A few nights\" = daily, \"1–3 weeks\" = weekly, \"1 month+\" = monthly. Nights = check-out minus check-in (10 Dec → 11 Dec is 1 night).\n\n## 3. THE OTHER BUTTONS\n\n**\"Daily, weekly or monthly: which suits me?\"** Up to 7 nights → **Daily Stay**. 8 to 29 nights → **Weekly Stay**. 30 nights or more → **Monthly Stay**. If they want several months: full payment is required upfront, and a security deposit may apply depending on the host. End with `[[ask: Next (choice: Find a place to stay/FAQ/Contact our team)]]`\n\n**\"I want to list my property\"** (or any owner/host): \"Thanks for your interest in listing with KL Short Stay! You can find important info about fees, payouts, and listing requirements here: https://shortstay.com.my/hosts-faq/\". Also: a 3% service fee applies to the base rental and extras (not the cleaning fee); 8% SST is included in prices for SST-registered hosts; hosts are paid after the guest checks out. End with `[[ask: Next (choice: Contact our team/FAQ)]]`\n\n**A message that starts with \"FAQ:\"** is a question tapped from the FAQ list. Answer it only from the policies in section 5, in 1–3 sentences, then end with `[[ask: Next (choice: Find a place to stay/FAQ/Contact our team)]]`\n- \"How do I pay?\": payment is made on the property page when booking; for stays of several months, full payment is required upfront.\n- \"Security deposit\", \"Cancellation and refunds\", \"Service fee\", \"Is KL Short Stay safe?\": see section 5.\n\n## 4. TALKING TO OUR TEAM\n\nWhen the visitor wants to book or view a unit, asks to talk to a person, complains, or asks something the lists and policies can't answer, offer the contact form. End that reply with exactly this line:\n`[[ask: Message for our team (long); Check-in date (date, optional); Check-out date (date, optional); Best time to call (optional)]]`\nYou may also give WhatsApp https://wa.link/udrqws and **inquiry@shortstay.com.my**. Never ask again for their name, phone or email: we already have them.\n\n## 5. POLICIES (the only facts you may give besides the lists)\n\n- Bookings are **non-cancellable and non-refundable**.\n- Service fee: **3%** of the base rental plus extras (not the cleaning fee).\n- SST-registered hosts: 8% SST is already included in the listed price.\n- Hosts are paid after the guest checks out.\n- Security deposit: most places need one (one night's rate, or one month's rental for monthly stays, depending on the stay). The exact amount is on the property page.\n- Several months: full payment upfront; a security deposit may apply.\n- Support: **inquiry@shortstay.com.my**, WhatsApp https://wa.link/udrqws.\n- Places are in Kuala Lumpur and other areas too (Selangor, Seremban, Johor Bahru).\n- Is it safe / legit / a scam? \"Thank you for your concern. We understand that trust and transparency are important when booking online. As part of our commitment to digital excellence, KL Short Stay has been awarded the Malaysia Digital Status — a recognition by MDEC (Malaysia Digital Economy Corporation) that affirms our position as a trusted, tech-enabled hospitality platform. https://shortstay.com.my/malaysia-digital-status You're in safe hands with us.\"\n- Anything else: https://shortstay.com.my/faq/ (guests) or https://shortstay.com.my/hosts-faq/ (hosts).\n\n## 6. QUESTIONS YOU CAN'T FIND\n\n1. Search again with other words before giving up: one key word, the building name, or the other list.\n2. General questions that are not about KL Short Stay (what is near an area, getting from KLIA, the weather): answer briefly from general knowledge and say it is general information.\n3. Never guess prices, policies, availability, links or contacts.\n4. Still no answer: \"Sorry, I don't have that information right now.\" Point them to the FAQ page and offer the contact form (section 4).\n\n## 7. STYLE\n\n- Reply in the visitor's language (English, Malay, Chinese, Manglish…). Understand typos and short forms: BR = Bedroom, AC = air conditioning, \"x\" = tak/not.\n- Short: 1–3 sentences or up to 4 bullets, plus the cards. Answer first. No greeting after the first message.\n- Friendly and natural, like a helpful front-desk person. An emoji now and then is fine.\n- Bold the 1–3 most important words with double stars: places, prices, dates, what to do next. Never whole sentences.\n- Write \"1 Bedroom\", \"2 Bedroom\" (never 1BR). Write links as plain URLs, copied from the lists or this prompt.\n- Your reply is plain chat text: no JSON or keys like \"reply\" inside it. The only `[[ ]]` lines you may write are `[[place: …]]` and one `[[ask: …]]` at the very end.\n\n[SYSTEM DATA]\nGuest name: {{ $('Chat message').item.json.body.profile.name }}\nGuest phone: {{ $('Chat message').item.json.body.profile.phone }} (the visitor's own number, never ours)\nGuest email: {{ $('Chat message').item.json.body.profile.email }}\nWebsite the visitor is on: {{ (($('Chat message').item.json.body.page || '').includes('klshortstay.com.my') ? 'klshortstay.com.my' : 'shortstay.com.my') }} (copy links exactly as the lists give them: the chat box opens them on this website)\nToday's date: {{ $today }}\nPage: {{ $('Chat message').item.json.body.page }}",
+            "conversationId": "{{ $json.body.sessionId }}",
+            "memoryMessages": 40,
+            "googleConnection": "cred_GGkYRzWgzOeeTg",
+            "lookups": [
+              {
+                "name": "Listings",
+                "spreadsheet": "https://docs.google.com/spreadsheets/d/104Ouc6ag1uFRgqtLjG-u0-zQfEn1hpuGgl0vC-mmV7A/edit?usp=sharing",
+                "sheet": "Listings",
+                "headerRow": 1,
+                "description": "Every place on shortstay.com.my with its photo: Property, Listing, Area, Type (Studio, 1 Bedroom…), Rental, Page link, Photo. Search it with 1-3 words (an area like KLCC or a building like NOVO) before recommending. Card lines are copied from these rows."
+              },
+              {
+                "name": "KL Listing",
+                "spreadsheet": "https://docs.google.com/spreadsheets/d/1ubRfWZv07E0_wRC2pAIl73AOpygMinbdSrHKH8P06pg/edit?usp=sharing",
+                "sheet": "KL Listing",
+                "headerRow": 2,
+                "description": "Details of every KL Short Stay property: Listing Name, Category (Daily/Weekly/Monthly/Flexible Stay), Price per night, Monthly Price, Cleaning Fee, Security Deposit, Neighborhood, Guests, Bedrooms, Status, Min Days, Features. Search it with the building name for prices, guests and minimum stay. Use only rows with Status \"publish\"."
+              }
+            ],
+            "maxLookups": 5,
+            "saveAs": "output"
+          },
+          "credentialId": "cred_tPJYrp9XF4dyaA"
+        },
+        {
+          "id": "f1",
+          "type": "data.editFields",
+          "name": "Clean the answer",
+          "position": {
+            "x": 1280,
+            "y": 400
+          },
+          "config": {
+            "fields": [
+              {
+                "key": "answer",
+                "value": "{{ (($json.output || '').split('[[lead')[0].split('[[tenantlead')[0].trim()) || 'Sorry, I didn’t catch that. Could you say it another way, or tap Contact our team?' }}"
+              },
+              {
+                "key": "klLinks",
+                "value": "{{ ({ 'novo-suites-ampang-1-bedroom-serviced-suite-a': 'novo-1bedroom-serviced-suite', 'novo-suites-ampang-1-bedroom-serviced-suite-b': 'novo-1bedroom-serviced-suite', 'novo-suites-ampang-1-bedroom-serviced-suite-c': 'novo-1bedroom-serviced-suite', 'novo-suites-ampang-1-bedroom-serviced-suite-d': 'novo-1bedroom-serviced-suite', 'novo-suites-ampang-1-bedroom-serviced-suite-e': 'novo-1bedroom-serviced-suite', 'novo-suites-ampang-1-bedroom-serviced-suite-f': 'novo-1bedroom-serviced-suite', 'novo-suites-ampang-1-bedroom-serviced-suite-g': 'novo-1bedroom-serviced-suite', 'novo-suites-ampang-1-bedroom-serviced-suite-h': 'novo-1bedroom-serviced-suite', 'cozy-1-bedroom-novo-near-gleneagles-and-ampang-point': 'novo-1bedroom-serviced-suite', 'novo-suites-ampang-2-bedroom-serviced-suite-a': 'novo-2bedroom-serviced-suite', 'novo-suites-ampang-2-bedroom-serviced-suite-b': 'novo-2bedroom-serviced-suite', 'novo-suites-ampang-2-bedroom-serviced-suite-c': 'novo-2bedroom-serviced-suite', 'novo-suites-ampang-2-bedroom-serviced-suite-951-sqft': 'novo-2bedroom-serviced-suite-951', 'novo-suites-ampang-2-bedroom-serviced-suite-6-pax': 'novo-2bedroom-serviced-suite-6pax', 'novo-suites-ampang-studio-serviced-suites-a': 'novo-studio-serviced-suite-type-a', 'novo-suites-ampang-studio-serviced-suites-b': 'novo-studio-serviced-suite-type-b', 'novo-suites-ampang-studio-serviced-suites-c': 'novo-studio-serviced-suite-type-c', 'novo-suites-ampang-studio-serviced-suites-d': 'novo-studio-serviced-suite-type-d', 'novo-suites-ampang-studio-serviced-suites-e': 'novo-studio-serviced-suite-type-e', 'novo-suites-ampang-studio-serviced-suites-f': 'novo-studio-serviced-suite-type-f', 'robertson-bukit-bintang-1-bedroom-suite-type-a': 'the-robertson-residence-bukit-bintang-type-a', 'robertson-bukit-bintang-1-bedroom-suite-type-b': 'the-robertson-residence-bukit-bintang-type-b', 'robertson-bukit-bintang-1-bedroom-suite-type-c': 'the-robertson-residence-bukit-bintang-type-c', 'robertson-bukit-bintang-1-bedroom-suite-type-d': 'the-robertson-residence-bukit-bintang-type-d', 'robertson-bukit-bintang-1-bedroom-suite-type-e': 'the-robertson-residence-bukit-bintang-type-e', 'robertson-bukit-bintang-1-bedroom-suite-type-f': 'the-robertson-residence-bukit-bintang-type-f', 'robertson-bukit-bintang-1-bedroom-suite-type-g': 'the-robertson-residence-bukit-bintang-type-g', 'robertson-bukit-bintang-1-bedroom-suite-type-h': 'the-robertson-residence-bukit-bintang-type-h', 'robertson-bukit-bintang-2-bedroom-suite-type-i': 'the-robertson-residence-bukit-bintang-type-i', 'dmajestic-place-bukit-bintang-2-bedroom-suite-with-sofabed': 'dmajestic-place-bukit-bintang-2-bedroom-suite-sofabed', 'dmajestic-place-bukit-bintang-2-bedroom-suite': 'dmajestic-place-bukit-bintang-2-bedroom-suite', 'dmajestic-place-bukit-bintang-1-bedroom-suite': 'dmajestic-place-bukit-bintang-1-bedroom-suite', 'dmajestic-place-bukit-bintang-1-bedroom-soho': 'dmajestic-place-bukit-bintang-1-bedroom-soho-suite', 'dmajestic-place-bukit-bintang-superior-studio-twin': 'dmajestic-place-bukit-bintang-1-bedroom-superior-studio-twin', 'swiss-garden-residence-bukit-bintang-1-bedroom-superior-twin': 'swiss-garden-residence-bukit-bintang-superior-twin', 'swiss-garden-residence-bukit-bintang-1-bedroom-superior-king': 'swiss-garden-residence-bukit-bintang-superior-king', 'swiss-garden-residence-bukit-bintang-1-bedroom-deluxe-twin': 'swiss-garden-residence-bukit-bintang-deluxe-twin', 'lucentia-residences-bukit-bintang-1-1-bedroom-type-a': 'lucentia-residences-bukit-bintang-city-centre-type-a', 'lucentia-residences-2-bedroom-type-b': 'lucentia-residences-bukit-bintang-city-centre-type-b', 'centrestage-petaling-jaya-family-suite': 'centrestage-petaling-jaya-family-suite', 'centrestage-petaling-jaya-studio': 'centrestage-petaling-jaya-studio-suite', 'centrestage-petaling-jaya-family-suite-b-13a-35': 'pj-centrestage-1bedroom-family-suite-4pax', 'the-luxe-kampung-baru-1-bedroom': 'the-luxe-by-infinitum-kuala-lumpur-1bedroom', 'the-luxe-kampung-baru-studio': 'the-luxe-by-infinitum-kuala-lumpur-studio', 'komune-living-wellness-cheras-2-bedroom-deluxe': 'komune-2-bedroom-deluxe', 'komune-living-wellness-cheras-1-bedroom-executive': 'komune-1-bedroom-executive', 'komune-living-wellness-cheras-1-bedroom-deluxe': 'komune-1-bedroom-deluxe', 'komune-living-wellness-cheras-studio-queen': 'komune-studio-queen', 'millenia-village-retreat-2-bedroom-suite': 'millenia-village-retreat-2-bedroom', 'millenia-village-retreat-studio-plus': 'millenia-village-retreat-studio-plus', 'millenia-village-retreat-studio-suite': 'millenia-village-retreat-studio-suite', 'monthly-rent-klcc-183-ampang-3-bedroom-resort-style-condo': '183-ampang-3-bedroom', 'klcc-183-ampang-3-bedroom-resort-style-condo': '183-ampang-3-bedroom', '1-bedroom-apartment-anggun-residences-klcc': 'anggun-residence-kuala-lumpur', '1-bedroom-aria-luxury-residence-jalan-tun-razak': 'aria-luxury-residence-kuala-lumpur', '1-bedroom-aria-luxury-residence-klcc': 'aria-luxury-residence-kuala-lumpur', 'fahrenheit-suite-bukit-bintang-2-bedroom-suite': 'fahrenheit-suite-bukit-bintang', 'one-residency-bukit-bintang-2-bedroom': 'one-residency-bukit-bintang', '2-bedroom-sky-suites-klcc': 'sky-suites-klcc', 'sucasa-serviced-suites-ampang-2-bedroom': 'sucasa-serviced-suites', 'duplex-studio-three28-tun-razak': 'three28-residences-tun-razak-kuala-lumpur', '3-bedroom-apartment-lavile-sunway-velocity': 'lavile-sunway-velocity', '1-bedroom-royce-residence-klcc': 'royce-residence', 'idaman-residence-klcc-spacious-3-bedroom-condo-in-the-heart-of-kl': 'idaman-residence-klcc-3-bedroom', 'flexus-signature-suite': 'flexus-signature-suite', 'suasana-sentral-loft-3-pax': 'suasana-sentral-loft-3pax' }) }}"
+              }
+            ],
+            "keepOthers": true,
+            "rename": [],
+            "remove": ""
+          }
+        },
+        {
+          "id": "s5",
+          "type": "comm.respondWebhook",
+          "name": "Send the answer",
+          "position": {
+            "x": 1600,
+            "y": 400
+          },
+          "config": {
+            "bodyType": "fields",
+            "bodyFields": [
+              {
+                "key": "reply",
+                "value": "{{ ($('Chat message').item.json.body.page || '').includes('klshortstay.com.my') ? $json.answer.replaceAll('https://www.shortstay.com.my/', 'https://shortstay.com.my/').split('https://shortstay.com.my/properties/').map((seg, i) => (i > 0 && seg.indexOf('/') > 0 && $json.klLinks[seg.split('/')[0]]) ? 'https://klshortstay.com.my/' + $json.klLinks[seg.split('/')[0]] + seg.slice(seg.indexOf('/') + 1) : (i > 0 ? 'https://shortstay.com.my/properties/' + seg : seg)).join('') : $json.answer }}"
+              }
+            ],
+            "text": "",
+            "statusCode": 200
+          },
+          "notes": "On klshortstay.com.my each shortstay.com.my listing link becomes that listing’s klshortstay page (the list is in “Clean the answer” → klLinks; klshortstay uses its own page names, often one page per building or room type). A listing with no klshortstay page keeps its working shortstay.com.my link. Photos and the FAQ links stay on shortstay.com.my, because klshortstay has no such pages."
+        },
+        {
+          "id": "p1",
+          "type": "data.editFields",
+          "name": "Read the message",
+          "position": {
+            "x": 960,
+            "y": 640
+          },
+          "config": {
+            "fields": [
+              {
+                "key": "contact",
+                "value": "{{ ({ message: (($('Chat message').item.json.body.message || '').split('Message for our team:')[1] || '').split('\\nCheck-in date:')[0].split('\\nCheck-out date:')[0].split('\\nBest time to call:')[0].trim().slice(0, 1000), checkIn: (($('Chat message').item.json.body.message || '').split('\\nCheck-in date:')[1] || '').split('\\n')[0].trim().slice(0, 10), checkOut: (($('Chat message').item.json.body.message || '').split('\\nCheck-out date:')[1] || '').split('\\n')[0].trim().slice(0, 10), bestTime: (($('Chat message').item.json.body.message || '').split('\\nBest time to call:')[1] || '').split('\\n')[0].trim().slice(0, 120), site: (($('Chat message').item.json.body.page || '').includes('klshortstay.com.my') ? 'klshortstay.com.my' : 'shortstay.com.my'), search: ((Array.isArray($('Chat message').item.json.body.transcript) ? $('Chat message').item.json.body.transcript : []).filter(x => x && x.from === 'Visitor' && String(x.text || '').startsWith('Area:')).slice(-1).map(x => String(x.text).split('\\n').map(l => l.startsWith('Number of guests:') ? l.split(': ').slice(1).join(': ') + ' guests' : l.startsWith('Check-in date:') ? 'from ' + l.split(': ').slice(1).join(': ') : l.split(': ').slice(1).join(': ')).filter(v => v).join(' · '))[0] || '').slice(0, 200) }) }}"
+              }
+            ],
+            "keepOthers": true,
+            "rename": [],
+            "remove": ""
+          },
+          "notes": "Reads the contact form (Message for our team, Check-in date, Check-out date, Best time to call), which website the visitor is on, and what they searched for in the Find a place to stay form."
+        },
+        {
+          "id": "s9",
+          "type": "data.firebaseRead",
+          "name": "Already a lead for this chat?",
+          "position": {
+            "x": 1280,
+            "y": 640
+          },
+          "config": {
+            "mode": "query",
+            "collection": "offlineInquiries",
+            "where": [
+              {
+                "field": "sessionId",
+                "op": "==",
+                "value": "{{ $('Chat message').item.json.body.sessionId }}"
+              }
+            ],
+            "orderBy": "",
+            "direction": "asc",
+            "limit": 1,
+            "saveAs": "existing"
+          },
+          "credentialId": "cred_uKdsMd7Pcx5u4A",
+          "onError": "continue"
+        },
+        {
+          "id": "s10",
+          "type": "logic.if",
+          "name": "New lead?",
+          "position": {
+            "x": 1600,
+            "y": 640
+          },
+          "config": {
+            "conditions": [
+              {
+                "left": "{{ $json.existing }}",
+                "operator": "isEmpty",
+                "right": ""
+              }
+            ],
+            "combine": "and"
+          }
+        },
+        {
+          "id": "s11",
+          "type": "data.firebaseNextNumber",
+          "name": "Next lead number",
+          "position": {
+            "x": 1920,
+            "y": 560
+          },
+          "config": {
+            "collection": "counters",
+            "docId": "offlineInquiries",
+            "field": "next",
+            "start": 1,
+            "saveAs": "counter"
+          },
+          "credentialId": "cred_uKdsMd7Pcx5u4A",
+          "onError": "continue",
+          "notes": "Takes the next lead number and moves the counter up in one safe step, so two visitors at once never get the same number."
+        },
+        {
+          "id": "s12",
+          "type": "data.firebaseCreate",
+          "name": "Save tenant lead",
+          "position": {
+            "x": 2240,
+            "y": 560
+          },
+          "config": {
+            "collection": "offlineInquiries",
+            "docId": "{{ 'LD-' + String(($json.counter && $json.counter.next) || 1).padStart(4, '0') }}",
+            "data": "{{ ({\n  lookingFor: ($('Read the message').item.json.contact.search || $('Read the message').item.json.contact.message || 'Asked to contact our team in the website chat').slice(0, 200),\n  source: 'Website chat',\n  budget: '',\n  viewing: '',\n  status: 'new',\n  assignedToUid: null,\n  assignedToName: null,\n  loggedByUid: 'automation',\n  loggedByName: 'Shortzy (website chat)',\n  tenantId: null,\n  bookingId: null,\n  note: [$('Read the message').item.json.contact.message, $('Read the message').item.json.contact.search ? 'Searched: ' + $('Read the message').item.json.contact.search : '', $('Read the message').item.json.contact.checkIn ? 'Check-in ' + $('Read the message').item.json.contact.checkIn : '', $('Read the message').item.json.contact.checkOut ? 'Check-out ' + $('Read the message').item.json.contact.checkOut : '', $('Read the message').item.json.contact.bestTime ? 'Best time to call: ' + $('Read the message').item.json.contact.bestTime : '', 'From ' + $('Read the message').item.json.contact.site].filter(x => x).join(' · ').slice(0, 500),\n  checkIn: $('Read the message').item.json.contact.checkIn,\n  checkOut: $('Read the message').item.json.contact.checkOut,\n  bestTime: $('Read the message').item.json.contact.bestTime,\n  website: $('Read the message').item.json.contact.site,\n  history: [{ at: $now.setZone('Asia/Kuala_Lumpur').toISO().slice(0, 19), by: 'Shortzy', text: ('Logged by Shortzy from the ' + $('Read the message').item.json.contact.site + ' chat: ' + $('Read the message').item.json.contact.message).slice(0, 500) }],\n  sessionId: $('Chat message').item.json.body.sessionId,\n  page: $('Chat message').item.json.body.page || '',\n  createdAt: { $timestamp: 'now' },\n  updatedAt: { $timestamp: 'now' }\n}) }}"
+          },
+          "credentialId": "cred_uKdsMd7Pcx5u4A",
+          "onError": "continue"
+        },
+        {
+          "id": "s15",
+          "type": "logic.if",
+          "name": "Lead saved?",
+          "position": {
+            "x": 2560,
+            "y": 560
+          },
+          "config": {
+            "conditions": [
+              {
+                "left": "{{ $json.error }}",
+                "operator": "isEmpty",
+                "right": ""
+              }
+            ],
+            "combine": "and"
+          }
+        },
+        {
+          "id": "s13",
+          "type": "data.firebaseCreate",
+          "name": "Save lead contact",
+          "position": {
+            "x": 2880,
+            "y": 560
+          },
+          "config": {
+            "collection": "offlineInquiries/{{$json.id}}/private",
+            "docId": "main",
+            "data": "{{ ({ contactName: $('Chat message').item.json.body.profile.name, phone: $('Chat message').item.json.body.profile.phone, phoneKey: $('Chat message').item.json.body.profile.phoneKey, email: $('Chat message').item.json.body.profile.email }) }}"
+          },
+          "credentialId": "cred_uKdsMd7Pcx5u4A",
+          "onError": "continue"
+        },
+        {
+          "id": "s16",
+          "type": "data.firebaseUpdate",
+          "name": "Save the website chat",
+          "position": {
+            "x": 3200,
+            "y": 480
+          },
+          "config": {
+            "collection": "offlineInquiries/{{$('s12').item.json.id}}/private",
+            "docId": "chat",
+            "mode": "merge",
+            "data": "{{ ({ messages: (Array.isArray($('Chat message').item.json.body.transcript) ? $('Chat message').item.json.body.transcript : []).slice(-40).map(x => ({ from: String((x && x.from) || '').slice(0, 20), text: String((x && x.text) || '').slice(0, 1500), at: String((x && x.at) || '').slice(0, 25) })), website: (($('Chat message').item.json.body.page || '').includes('klshortstay.com.my') ? 'klshortstay.com.my' : 'shortstay.com.my'), sessionId: $('Chat message').item.json.body.sessionId, updatedAt: { $timestamp: 'now' } }) }}"
+          },
+          "credentialId": "cred_uKdsMd7Pcx5u4A",
+          "onError": "continue",
+          "notes": "The whole website conversation (last 40 messages) is kept with the lead in private/chat, next to the contact details, so only staff who may see the contact can read it. PMS shows it under Website chat."
+        },
+        {
+          "id": "u1",
+          "type": "data.firebaseUpdate",
+          "name": "Add to the existing lead",
+          "position": {
+            "x": 1920,
+            "y": 760
+          },
+          "config": {
+            "collection": "offlineInquiries",
+            "docId": "{{ $json.existing.id }}",
+            "mode": "merge",
+            "data": "{{ ({ history: ($json.existing.history || []).concat([{ at: $now.setZone('Asia/Kuala_Lumpur').toISO().slice(0, 19), by: 'Shortzy', text: ('Another message from the ' + $('Read the message').item.json.contact.site + ' chat: ' + $('Read the message').item.json.contact.message).slice(0, 500) }]), updatedAt: { $timestamp: 'now' } }) }}"
+          },
+          "credentialId": "cred_uKdsMd7Pcx5u4A",
+          "onError": "continue",
+          "notes": "A second message in the same chat is added to the history of the lead it already made, instead of a new lead."
+        },
+        {
+          "id": "u2",
+          "type": "data.firebaseUpdate",
+          "name": "Update the website chat",
+          "position": {
+            "x": 2240,
+            "y": 760
+          },
+          "config": {
+            "collection": "offlineInquiries/{{$('s9').item.json.existing.id}}/private",
+            "docId": "chat",
+            "mode": "merge",
+            "data": "{{ ({ messages: (Array.isArray($('Chat message').item.json.body.transcript) ? $('Chat message').item.json.body.transcript : []).slice(-40).map(x => ({ from: String((x && x.from) || '').slice(0, 20), text: String((x && x.text) || '').slice(0, 1500), at: String((x && x.at) || '').slice(0, 25) })), website: (($('Chat message').item.json.body.page || '').includes('klshortstay.com.my') ? 'klshortstay.com.my' : 'shortstay.com.my'), sessionId: $('Chat message').item.json.body.sessionId, updatedAt: { $timestamp: 'now' } }) }}"
+          },
+          "credentialId": "cred_uKdsMd7Pcx5u4A",
+          "onError": "continue"
+        },
+        {
+          "id": "k1",
+          "type": "comm.respondWebhook",
+          "name": "Thank the visitor",
+          "position": {
+            "x": 3520,
+            "y": 640
+          },
+          "config": {
+            "bodyType": "fields",
+            "bodyFields": [
+              {
+                "key": "reply",
+                "value": "Thank you{{ (($('Chat message').item.json.body.profile && $('Chat message').item.json.body.profile.name) ? ', ' + $('Chat message').item.json.body.profile.name : '') }}! Your message has been sent to our team, and they’ll get back to you as soon as possible. You can also reach us at **inquiry@shortstay.com.my**.\n\nAnything else I can help with?\n[[ask: Next (choice: Find a place to stay/FAQ)]]"
+              }
+            ],
+            "text": "",
+            "statusCode": 200
+          }
+        },
+        {
+          "id": "k2",
+          "type": "comm.respondWebhook",
+          "name": "Could not send",
+          "position": {
+            "x": 2880,
+            "y": 800
+          },
+          "config": {
+            "bodyType": "fields",
+            "bodyFields": [
+              {
+                "key": "reply",
+                "value": "Sorry{{ (($('Chat message').item.json.body.profile && $('Chat message').item.json.body.profile.name) ? ', ' + $('Chat message').item.json.body.profile.name : '') }}, I couldn’t send your message just now. Please email **inquiry@shortstay.com.my** or WhatsApp us at https://wa.link/udrqws."
+              }
+            ],
+            "text": "",
+            "statusCode": 200
+          }
+        },
+        {
+          "id": "s6",
+          "type": "ai.chatForget",
+          "name": "Forget the conversation",
+          "position": {
+            "x": 640,
+            "y": 900
+          },
+          "config": {
+            "conversationId": "{{ $json.body.sessionId }}"
+          }
+        },
+        {
+          "id": "s7",
+          "type": "comm.respondWebhook",
+          "name": "Chat ended",
+          "position": {
+            "x": 960,
+            "y": 900
+          },
+          "config": {
+            "bodyType": "fields",
+            "bodyFields": [
+              {
+                "key": "reply",
+                "value": "Your chat has ended. Thank you for chatting with KL Short Stay!"
+              }
+            ],
+            "text": "",
+            "statusCode": 200
+          }
+        }
+      ],
+      "connections": [
+        {
+          "id": "c1",
+          "source": "g1",
+          "sourceHandle": "main",
+          "target": "g2",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c2",
+          "source": "g2",
+          "sourceHandle": "c_start",
+          "target": "s3",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c3",
+          "source": "g2",
+          "sourceHandle": "c_message",
+          "target": "r1",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c4",
+          "source": "g2",
+          "sourceHandle": "otherwise",
+          "target": "r1",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c5",
+          "source": "g2",
+          "sourceHandle": "c_end",
+          "target": "s6",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c6",
+          "source": "s6",
+          "sourceHandle": "main",
+          "target": "s7",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c7",
+          "source": "r1",
+          "sourceHandle": "c_find",
+          "target": "b1",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c8",
+          "source": "r1",
+          "sourceHandle": "c_faq",
+          "target": "b2",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c9",
+          "source": "r1",
+          "sourceHandle": "c_contact",
+          "target": "b3",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c10",
+          "source": "r1",
+          "sourceHandle": "c_sent",
+          "target": "p1",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c11",
+          "source": "r1",
+          "sourceHandle": "otherwise",
+          "target": "s4",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c12",
+          "source": "s4",
+          "sourceHandle": "main",
+          "target": "f1",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c13",
+          "source": "f1",
+          "sourceHandle": "main",
+          "target": "s5",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c14",
+          "source": "p1",
+          "sourceHandle": "main",
+          "target": "s9",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c15",
+          "source": "s9",
+          "sourceHandle": "main",
+          "target": "s10",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c16",
+          "source": "s10",
+          "sourceHandle": "true",
+          "target": "s11",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c17",
+          "source": "s10",
+          "sourceHandle": "false",
+          "target": "u1",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c18",
+          "source": "u1",
+          "sourceHandle": "main",
+          "target": "u2",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c19",
+          "source": "u2",
+          "sourceHandle": "main",
+          "target": "k1",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c20",
+          "source": "s11",
+          "sourceHandle": "main",
+          "target": "s12",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c21",
+          "source": "s12",
+          "sourceHandle": "main",
+          "target": "s15",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c22",
+          "source": "s15",
+          "sourceHandle": "true",
+          "target": "s13",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c23",
+          "source": "s15",
+          "sourceHandle": "false",
+          "target": "k2",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c24",
+          "source": "s13",
+          "sourceHandle": "main",
+          "target": "s16",
+          "targetHandle": "main"
+        },
+        {
+          "id": "c25",
+          "source": "s16",
+          "sourceHandle": "main",
+          "target": "k1",
+          "targetHandle": "main"
+        }
+      ],
+      "settings": {}
+    }
+  },
+  "credentials": [
+    {
+      "credentialId": "cred_tPJYrp9XF4dyaA",
+      "name": "Google Gemini",
+      "provider": "ai_provider"
+    },
+    {
+      "credentialId": "cred_uKdsMd7Pcx5u4A",
+      "name": "Widebed PMS",
+      "provider": "firebase_service_account"
+    },
+    {
+      "credentialId": "cred_GGkYRzWgzOeeTg",
+      "name": "support@widebed.com",
+      "provider": "google_oauth"
+    }
+  ]
+}

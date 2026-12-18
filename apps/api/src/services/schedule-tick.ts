@@ -1,8 +1,9 @@
-import cronParser from 'cron-parser';
-import { TERMINAL_STATUSES, scheduleCron } from '@widebed/shared';
-import type { ScheduleConfig } from '@widebed/nodes';
+import { TERMINAL_STATUSES } from '@widebed/shared';
 import type { AppContext } from '../context.js';
-import { onceAt, scheduleNodes } from './scheduler.js';
+import { scheduleNodes } from './scheduler.js';
+import { lastRun, occurrenceKey } from './schedule-occurrence.js';
+
+export { lastRun } from './schedule-occurrence.js';
 
 /**
  * "Run due schedules now" — for hosting without an always-on process (Vercel).
@@ -12,28 +13,10 @@ import { onceAt, scheduleNodes } from './scheduler.js';
  * Each call looks at every active, published workflow with a Schedule Trigger and starts the
  * most recent occurrence if it is due and has not run yet.
  *
- * No duplicates: each occurrence uses the key `sched:<nodeId>:<time>`, the same key the
- * in-process timer uses, so the execution id is the same and a second start is ignored.
+ * No duplicates: each occurrence uses the key `sched:<nodeId>:<time>` (schedule-occurrence.ts),
+ * the same key the in-process timer and the BullMQ worker use, so the execution id is the same and a second start is ignored.
  * Calling this every minute, or twice at once, still runs each occurrence once.
  */
-
-const UNIT = { minutes: 60_000, hours: 3_600_000, days: 86_400_000 } as const;
-
-/** The latest moment at or before `now` when this schedule should have run (ms), or null. */
-export function lastRun(cfg: ScheduleConfig, now: number): number | null {
-  if (cfg.mode === 'interval') {
-    const every = cfg.every * UNIT[cfg.unit];
-    return Math.floor(now / every) * every;
-  }
-  if (cfg.mode === 'once') {
-    const at = onceAt(cfg);
-    return at !== null && at <= now ? at : null;
-  }
-  const pattern = scheduleCron(cfg);
-  if (!pattern) return null;
-  // +1 ms so an occurrence at exactly `now` counts.
-  return cronParser.parseExpression(pattern, { tz: cfg.timezone, currentDate: new Date(now + 1) }).prev().getTime();
-}
 
 export interface TickResult {
   checkedWorkflows: number;
@@ -107,7 +90,7 @@ export async function runDueSchedules(ctx: AppContext, opts: TickOptions): Promi
         if (at === null || now - at > opts.catchUpMs) continue; // nothing due recently
         if (publishedAt && at < publishedAt) continue; // due before this version was published: don't run old occurrences
         const scheduledFor = new Date(at).toISOString();
-        const started = await ctx.executions.fireSchedule(wf.workflowId, node.id, scheduledFor, `sched:${node.id}:${at}`);
+        const started = await ctx.executions.fireSchedule(wf.workflowId, node.id, scheduledFor, occurrenceKey(node.id, at));
         log(`${wf.name}: ${!started ? 'not started (inactive)' : started.deduplicated ? 'already started earlier' : 'started'} for ${scheduledFor}`);
         if (!started) continue;
         result.runs.push({

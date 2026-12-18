@@ -95,6 +95,25 @@ async function waitFor(id: string) {
   throw new Error('execution did not finish');
 }
 
+describe('AI client: models that refuse a temperature', () => {
+  it('retries once without the temperature, and keeps it when the model accepts it', async () => {
+    const bodies: any[] = [];
+    const f: AiFetch = async (_url, init) => {
+      const body = JSON.parse(init.body ?? '{}');
+      bodies.push(body);
+      if ('temperature' in body) return { status: 400, json: { error: { message: "Unsupported value: 'temperature' does not support 0.3 with this model. Only the default (1) value is supported." } } };
+      return { status: 200, json: { model: 'gpt-6-luna', choices: [{ message: { content: 'Hello!' } }] } };
+    };
+    expect((await aiComplete({ service: 'openai', model: 'gpt-6-luna', apiKey: 'k', temperature: 0.3 }, { prompt: 'hi' }, f)).text).toBe('Hello!');
+    expect(bodies.map((b) => 'temperature' in b)).toEqual([true, false]);
+    // Any other error is not retried.
+    bodies.length = 0;
+    const other: AiFetch = async (_u, init) => (bodies.push(JSON.parse(init.body ?? '{}')), { status: 401, json: { error: { message: 'Incorrect API key' } } });
+    await expect(aiComplete({ service: 'openai', model: 'gpt-x', apiKey: 'k', temperature: 0.3 }, { prompt: 'hi' }, other)).rejects.toThrow();
+    expect(bodies).toHaveLength(1);
+  });
+});
+
 describe('AI connections', () => {
   let credId = '';
 

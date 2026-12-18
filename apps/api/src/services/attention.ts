@@ -66,7 +66,8 @@ export function occurrencesBetween(cfg: ScheduleConfig, from: number, to: number
 /**
  * Scheduled occurrences that never started. Every scheduled start uses the id
  * deterministicId('exe', workflowId, 'sched:<nodeId>:<time>'), so a missing run is a missing id.
- * Only for the built-in timer and the outside timer link (Redis uses other ids).
+ * Only for the built-in timer and the outside timer link. (BullMQ now uses the same keys too, but
+ * schedulers registered before that change keep old ids until resynced, so Redis mode is left out.)
  */
 export async function findMissedRuns(ctx: AppContext, workflows: Workflow[], now = Date.now()): Promise<MissedRun[]> {
   if (ctx.scheduler.mode !== 'in-process') return [];

@@ -248,7 +248,7 @@ export function knowledgeTools(svc: KnowledgeService, user: AppUser, agentId: st
     {
       name: 'search_knowledge',
       description:
-        'Search Company Knowledge (SOPs, house rules, policies, price lists, guides written by the company). Use it BEFORE answering questions about how Widebed does things. Quote what the document says and name the document; if nothing is found, say so — never invent a policy.',
+        'Search Company Knowledge (SOPs, house rules, policies, price lists, guides written by the company). Use it BEFORE answering questions about how Widebed does things — not for general questions you can answer yourself. Quote what the document says and name the document; if nothing is found, never invent a Widebed policy, but you may still give general advice marked as such.',
       input: '{ "query": "a few key words, e.g. check-in time late checkout fee" }',
       label: (i) => `Looking in Company Knowledge: ${String(i?.query ?? '').slice(0, 60)}`,
       target: 'Company Knowledge',
@@ -256,7 +256,7 @@ export function knowledgeTools(svc: KnowledgeService, user: AppUser, agentId: st
         const query = String(input?.query ?? '').slice(0, 300);
         if (!query.trim()) throw new Error('Give a query');
         const hits = await svc.search(user, query, { agentId, limit: 5 });
-        if (!hits.length) return 'Nothing found in Company Knowledge for that. Try other words, or tell the person there is no document about it.';
+        if (!hits.length) return 'Nothing found in Company Knowledge for that. Try other words once; if still nothing, tell the person there is no company document about it, then answer from your own general knowledge (marked as general advice, not Widebed policy).';
         return hits.map((h) => `[doc ${h.docId}, part ${h.index + 1} of ${h.of}] “${h.title}”${h.folder ? ` (folder: ${h.folder})` : ''}\n${h.text}`).join('\n\n---\n\n');
       },
     },

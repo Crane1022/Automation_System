@@ -27,6 +27,7 @@ import type { AgentSummary, AssistantChat, AssistantMemory, AssistantMessage, As
 import Modal from '@/components/ui/Modal.vue';
 import AgentAvatar from '@/components/ai/AgentAvatar.vue';
 import RiskBadge from '@/components/ai/RiskBadge.vue';
+import WorkflowDetailsCard from '@/components/ai/WorkflowDetailsCard.vue';
 import ChatPhoto from '@/components/ai/ChatPhoto.vue';
 import { isPhoto, shrinkPhoto } from '@/lib/photos';
 import GuideButton from '@/components/ui/GuideButton.vue';
@@ -578,6 +579,12 @@ const workingLabel = (m: AssistantMessage) => {
                     :class="[m.status === 'error' ? 'text-bad' : '', m.status === 'running' ? 'typing-caret' : '']"
                     v-html="renderMarkdown(shownText(m))"
                   />
+
+                  <!-- missing workflow details, asked as choices before it is saved -->
+                  <WorkflowDetailsCard v-if="m.form && chatId" :chat-id="chatId" :message-id="m.messageId" :form="m.form" @built="loadChat(false, true)" />
+                  <div v-if="m.links?.length && !m.form && m.status !== 'waiting_approval'" class="flex flex-wrap gap-2 mt-2">
+                    <RouterLink v-for="l in m.links" :key="l.url" :to="l.url" class="btn-secondary h-8 text-[12.5px]">{{ l.label }}</RouterLink>
+                  </div>
 
                   <!-- approval -->
                   <div

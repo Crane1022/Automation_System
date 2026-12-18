@@ -335,6 +335,14 @@ export interface CustomStepsRepo {
 export interface SettingsRepo {
   get<T = unknown>(key: string): Promise<T | null>;
   set(key: string, value: unknown): Promise<void>;
+  /**
+   * Atomic, cross-process claim on `key` for `ttlMs`: succeeds (returns a holder token) only
+   * when nobody holds it or the previous claim has expired. Two workers racing for the same
+   * key get exactly one token. Used for cooldowns shared by every API / worker process.
+   */
+  claimLease(key: string, ttlMs: number, now?: number): Promise<string | null>;
+  /** Moves the end of a lease the caller still holds (`token`) to `expiresAt` (ms). False if it was taken over meanwhile. */
+  setLeaseExpiry(key: string, token: string, expiresAt: number): Promise<boolean>;
 }
 
 export interface WebhooksRepo {

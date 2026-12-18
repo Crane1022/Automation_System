@@ -256,7 +256,7 @@ describe('Natural-language workflow generation (propose_workflow)', () => {
     await request(app).put('/api/approvals/policy').set(as('boss')).send({ lowRiskPolicy: 'auto_in_chat', approvalHours: 24 });
   });
 
-  it('can draft workflows beyond schedule+if — an event-triggered email with a filter step — and attaches a deterministic guide sticky note', async () => {
+  it('can draft workflows beyond schedule+if — an event-triggered email with a filter step — and says plainly when a needed connection does not exist', async () => {
     await request(app).put('/api/approvals/policy').set(as('boss')).send({ lowRiskPolicy: 'ask', approvalHours: 24 });
     const agentId = await newAgent('boss', { tools: { memory: false, workflows: true, pms: false, browser: false, websites: 'all', skills: ['propose_workflow'] } });
     const proposal = {
@@ -268,8 +268,14 @@ describe('Natural-language workflow generation (propose_workflow)', () => {
       ],
       connections: [{ source: 'n1', target: 'n2' }, { source: 'n2', target: 'n3' }],
     };
+    let drafterSystem = '';
+    let chatSystem = '';
     brain = (prompt, system) => {
-      if (system.includes('You turn one plain-English automation request')) return proposal as any;
+      if (system.includes('You turn one plain-English automation request')) {
+        drafterSystem = system;
+        return proposal as any;
+      }
+      chatSystem = system;
       if (prompt.includes('TOOL RESULT of skill_propose_workflow')) return { answer: 'Drafted it for you to review.' };
       return { tool: 'skill_propose_workflow', input: { description: 'When a booking is created and unpaid, email the owner and BCC ops@example.com.' } };
     };
@@ -278,19 +284,18 @@ describe('Natural-language workflow generation (propose_workflow)', () => {
     await request(app).post(`/api/assistant/chats/${chat}/decision`).set(as('ops')).send({ approve: true });
     await ctx.assistant.idle(chat);
 
-    const created = (await repos.workflows.listAll(500)).find((w) => w.name === 'Unpaid booking email');
-    expect(created).toBeTruthy();
-    expect((created!.draftDefinition as WorkflowDefinition).nodes.map((n) => n.type)).toEqual(['trigger.event', 'logic.filter', 'comm.gmailSend']);
-
-    const note = created!.draftDefinition.settings?.stickyNotes?.[0];
-    expect(note).toBeTruthy();
-    expect(note!.text).toContain('How to use this AI-drafted workflow');
-    expect(note!.text).toContain('Choose a connection for "Email owner"'); // comm.gmailSend needs a Google connection — never invented
-    expect(note!.text).not.toContain('REPLACE_ME'); // this proposal has no placeholder fields
+    // The drafter builds this request, not a stock example; the chat AI is never shown a fixed sample request to copy.
+    expect(drafterSystem).toContain('Build exactly what THIS request asks for');
+    expect(chatSystem).not.toContain('Every morning at 9am, find overdue maintenance issues');
+    expect(chatSystem).toContain('Never reuse the input example or an earlier draft');
+    // comm.gmailSend needs a Google account and there is none yet: said plainly, and nothing half-made is saved.
+    expect((await repos.workflows.listAll(500)).find((w) => w.name === 'Unpaid booking email')).toBeUndefined();
+    const body = (await request(app).get(`/api/assistant/chats/${chat}`).set(as('ops'))).body;
+    expect(JSON.stringify(lastReply(body).steps)).toMatch(/no Google account \(Gmail\) connection/);
     await request(app).put('/api/approvals/policy').set(as('boss')).send({ lowRiskPolicy: 'auto_in_chat', approvalHours: 24 });
   });
 
-  it('flags a REPLACE_ME placeholder left in the draft on its guide sticky note', async () => {
+  it('asks for what the AI could not know (a Telegram chat id, which connection) instead of saving a placeholder, then builds a complete workflow', async () => {
     await request(app).put('/api/approvals/policy').set(as('boss')).send({ lowRiskPolicy: 'ask', approvalHours: 24 });
     const agentId = await newAgent('boss', { tools: { memory: false, workflows: true, pms: false, browser: false, websites: 'all', skills: ['propose_workflow'] } });
     const proposal = {
@@ -301,22 +306,58 @@ describe('Natural-language workflow generation (propose_workflow)', () => {
       ],
       connections: [{ source: 'n1', target: 'n2' }],
     };
+    let toolResult = '';
     brain = (prompt, system) => {
       if (system.includes('You turn one plain-English automation request')) return proposal as any;
-      if (prompt.includes('TOOL RESULT of skill_propose_workflow')) return { answer: 'Drafted it for you to review.' };
+      if (prompt.includes('TOOL RESULT of skill_propose_workflow')) {
+        toolResult = prompt;
+        return { answer: 'Answer the questions below and I’ll build it.' };
+      }
       return { tool: 'skill_propose_workflow', input: { description: 'When run, alert the ops Telegram group.' } };
     };
     const chat = (await request(app).post('/api/assistant/chats').set(as('ops')).send({ agentId })).body.chatId;
     await chatTurn('ops', chat, 'draft it');
     await request(app).post(`/api/assistant/chats/${chat}/decision`).set(as('ops')).send({ approve: true });
     await ctx.assistant.idle(chat);
-    const created = (await repos.workflows.listAll(500)).find((w) => w.name === 'Ops alert');
-    const note = created!.draftDefinition.settings?.stickyNotes?.[0];
-    expect(note!.text).toContain('Fill in "chatId" on "Alert ops"');
+
+    // Nothing saved yet; the reply carries a card of questions (the draft itself stays on the server side).
+    expect((await repos.workflows.listAll(500)).find((w) => w.name === 'Ops alert')).toBeUndefined();
+    const body = (await request(app).get(`/api/assistant/chats/${chat}`).set(as('ops'))).body;
+    const reply = lastReply(body);
+    expect(reply.status).toBe('done');
+    expect(reply.form.status).toBe('open');
+    const ids = reply.form.questions.map((q: any) => q.id);
+    expect(ids).toEqual(expect.arrayContaining(['cred_api_key', 'txt_n2_chatId']));
+    const cred = reply.form.questions.find((q: any) => q.id === 'cred_api_key');
+    expect(cred.auto).toBeFalsy(); // an API key could be for any service: never picked for the person
+    expect(toolResult).toContain('Nothing is saved yet');
+    expect(toolResult).not.toContain('formDraftJson'); // the AI is never handed the draft or the card
+
+    const url = `/api/assistant/chats/${chat}/messages/${reply.messageId}/workflow-details`;
+    // Answers are checked against the card's own choices, and every question needs one.
+    expect((await request(app).post(url).set(as('ops')).send({ answers: { cred_api_key: 'cred_not_mine', txt_n2_chatId: '-1001' } })).status).toBe(400);
+    expect((await request(app).post(url).set(as('ops')).send({ answers: { cred_api_key: msgId } })).status).toBe(400);
+    // Someone else can't build from this chat.
+    expect((await request(app).post(url).set(as('boss')).send({ answers: { cred_api_key: msgId, txt_n2_chatId: '-1001' } })).status).toBe(404);
+
+    const ok = await request(app).post(url).set(as('ops')).send({ answers: { cred_api_key: msgId, txt_n2_chatId: '-1001' } });
+    expect(ok.status).toBe(201);
+    const created = (await repos.workflows.listAll(500)).find((w) => w.workflowId === ok.body.workflowId)!;
+    expect(created.status).toBe('inactive');
+    const tg = created.draftDefinition.nodes.find((n) => n.id === 'n2')!;
+    expect(tg.credentialId).toBe(msgId);
+    expect((tg.config as any).chatId).toBe('-1001');
+    expect(JSON.stringify(created.draftDefinition)).not.toContain('REPLACE_ME');
+    expect(created.draftDefinition.settings?.stickyNotes?.[0]?.text).toContain('Ready to publish');
+    // The card shows it as built; building twice is refused.
+    const after = lastReply((await request(app).get(`/api/assistant/chats/${chat}`).set(as('ops'))).body);
+    expect(after.form).toMatchObject({ status: 'done', workflowId: ok.body.workflowId });
+    expect(after.links.some((l: any) => l.url === `/workflows/${ok.body.workflowId}/edit`)).toBe(true);
+    expect((await request(app).post(url).set(as('ops')).send({ answers: { cred_api_key: msgId, txt_n2_chatId: '-1001' } })).status).toBe(404);
     await request(app).put('/api/approvals/policy').set(as('boss')).send({ lowRiskPolicy: 'auto_in_chat', approvalHours: 24 });
   });
 
-  it('still drafts a workflow that uses a node needing a connection (e.g. GoHighLevel) — a missing credential is for a person to add, not a reason to block the draft', async () => {
+  it('still drafts a workflow that uses a node needing a connection — the missing connection is asked, not a reason to block the draft', async () => {
     await request(app).put('/api/approvals/policy').set(as('boss')).send({ lowRiskPolicy: 'ask', approvalHours: 24 });
     const agentId = await newAgent('boss', { tools: { memory: false, workflows: true, pms: false, browser: false, websites: 'all', skills: ['propose_workflow'] } });
     const proposal = {
@@ -337,10 +378,9 @@ describe('Natural-language workflow generation (propose_workflow)', () => {
     await request(app).post(`/api/assistant/chats/${chat}/decision`).set(as('ops')).send({ approve: true });
     await ctx.assistant.idle(chat);
     const body = (await request(app).get(`/api/assistant/chats/${chat}`).set(as('ops'))).body;
+    // A missing connection is not a reason to fail: the person is asked which one to use.
     expect(lastReply(body)).toMatchObject({ status: 'done', text: 'Drafted it — add the Telegram connection before publishing.' });
-    const created = (await repos.workflows.listAll(500)).find((w) => w.name === 'Notify ops');
-    expect(created).toBeTruthy();
-    expect(created!.status).toBe('inactive');
+    expect(lastReply(body).form.questions.some((q: any) => q.kind === 'credential')).toBe(true);
     await request(app).put('/api/approvals/policy').set(as('boss')).send({ lowRiskPolicy: 'auto_in_chat', approvalHours: 24 });
   });
 
@@ -383,6 +423,75 @@ describe('Natural-language workflow generation (propose_workflow)', () => {
     const errored = lastReply(body).steps.some((s: any) => s.status === 'error');
     expect(errored).toBe(true);
     expect((await repos.workflows.listAll(500)).length).toBe(before); // rejected by the schema before ever saving
+  });
+
+  it('drafts a 9am "email each unsent booking, then mark it sent" workflow with Firebase Read/Update — connections and collection chosen by the person, then complete', async () => {
+    // A Google account to send from (connected the usual way in real life; stored directly here).
+    const pms = (await repos.credentials.get(pmsId))!;
+    const googleId = `cred_google_${Date.now()}`;
+    await repos.credentials.create({ ...pms, credentialId: googleId, name: 'support@example.com', provider: 'google_oauth', details: {} } as any);
+    const agentId = await newAgent('boss', { tools: { memory: false, workflows: true, pms: false, browser: false, websites: 'all', skills: ['propose_workflow'] } });
+    const proposal = {
+      name: 'Daily unsent booking emails',
+      nodes: [
+        { id: 'n1', type: 'trigger.schedule', name: 'Every day 9am', config: { mode: 'cron', cron: '0 9 * * *', timezone: 'Asia/Kuala_Lumpur' } },
+        { id: 'n2', type: 'data.firebaseRead', name: 'Find unsent bookings', config: { mode: 'query', collection: 'REPLACE_ME', where: [{ field: 'reminderStatus', op: '!=', value: 'sent' }], limit: 100 } },
+        { id: 'n3', type: 'comm.gmailSend', name: 'Email the booking', config: { to: 'ops@example.com', subject: 'New booking {{ $json.id }}', body: 'A new booking came in.' } },
+        { id: 'n4', type: 'data.firebaseUpdate', name: 'Mark sent', config: { collection: 'REPLACE_ME', docId: '{{ $json.id }}', data: '{ "reminderStatus": "sent" }' } },
+      ],
+      connections: [{ source: 'n1', target: 'n2' }, { source: 'n2', target: 'n3' }, { source: 'n3', target: 'n4' }],
+    };
+    brain = (prompt, system) => {
+      if (system.includes('You turn one plain-English automation request')) return proposal as any;
+      if (prompt.includes('TOOL RESULT of skill_propose_workflow')) return { answer: 'Drafted.' };
+      return { tool: 'skill_propose_workflow', input: { description: 'Every day at 9am email each booking not yet emailed to ops@example.com, then mark it sent.' } };
+    };
+    const chat = (await request(app).post('/api/assistant/chats').set(as('ops')).send({ agentId })).body.chatId;
+    await chatTurn('ops', chat, 'draft it');
+    await request(app).post(`/api/assistant/chats/${chat}/decision`).set(as('ops')).send({ approve: true });
+    await ctx.assistant.idle(chat);
+    // Nothing saved yet: the only Firebase and Google connections are picked; the collection is asked from the allowed list.
+    expect((await repos.workflows.listAll(500)).find((w) => w.name === 'Daily unsent booking emails')).toBeUndefined();
+    const reply = lastReply((await request(app).get(`/api/assistant/chats/${chat}`).set(as('ops'))).body);
+    const q = Object.fromEntries(reply.form.questions.map((x: any) => [x.id, x]));
+    expect(q.cred_firebase_service_account).toMatchObject({ auto: true, value: pmsId });
+    expect(q.cred_google_oauth).toMatchObject({ auto: true, value: googleId });
+    expect(q.coll_unknown.options.map((o: any) => o.value)).toEqual(['offlineBookings', 'issues', 'offlinePayments']);
+    const ok = await request(app)
+      .post(`/api/assistant/chats/${chat}/messages/${reply.messageId}/workflow-details`)
+      .set(as('ops'))
+      .send({ answers: { coll_unknown: 'offlineBookings' } });
+    expect(ok.status).toBe(201);
+    const def = (await repos.workflows.listAll(500)).find((w) => w.workflowId === ok.body.workflowId)!.draftDefinition as WorkflowDefinition;
+    const read = def.nodes.find((n) => n.id === 'n2')!;
+    const update = def.nodes.find((n) => n.id === 'n4')!;
+    expect(read.credentialId).toBe(pmsId);
+    expect(update.credentialId).toBe(pmsId);
+    expect(def.nodes.find((n) => n.id === 'n3')!.credentialId).toBe(googleId);
+    expect((read.config as any).collection).toBe('offlineBookings');
+    expect((update.config as any).collection).toBe('offlineBookings');
+    // "reminderStatus != sent" on records that don't have the field yet matches nothing in Firestore:
+    // the check moved to a Filter step, where a missing field counts as "not sent yet".
+    expect((read.config as any).where).toEqual([]);
+    const filter = def.nodes.find((n) => n.type === 'logic.filter')!;
+    expect((filter.config as any).conditions[0]).toMatchObject({ left: '{{ $json.reminderStatus }}', operator: 'notEquals', right: 'sent' });
+  });
+
+  it('still rejects Firebase Create and Delete steps in an AI draft', async () => {
+    const agentId = await newAgent('boss', { tools: { memory: false, workflows: true, pms: false, browser: false, websites: 'all', skills: ['propose_workflow'] } });
+    for (const type of ['data.firebaseDelete', 'data.firebaseCreate']) {
+      const bad = { name: `Bad ${type}`, nodes: [{ id: 'n1', type: 'trigger.manual', name: 'Start', config: {} }, { id: 'n2', type, name: 'Write', config: { collection: 'bookings', docId: '1', data: '{}' } }], connections: [{ source: 'n1', target: 'n2' }] };
+      brain = (prompt, system) => {
+        if (system.includes('You turn one plain-English automation request')) return bad as any;
+        if (prompt.includes('TOOL RESULT of skill_propose_workflow')) return { answer: 'ran anyway' };
+        return { tool: 'skill_propose_workflow', input: { description: `Make a workflow that uses ${type} on bookings.` } };
+      };
+      const chat = (await request(app).post('/api/assistant/chats').set(as('ops')).send({ agentId })).body.chatId;
+      await chatTurn('ops', chat, 'draft it');
+      await request(app).post(`/api/assistant/chats/${chat}/decision`).set(as('ops')).send({ approve: true });
+      await ctx.assistant.idle(chat);
+      expect((await repos.workflows.listAll(500)).find((w) => w.name === `Bad ${type}`)).toBeUndefined();
+    }
   });
 });
 

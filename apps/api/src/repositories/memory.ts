@@ -35,6 +35,8 @@ export function createMemoryRepositories(): Repositories {
   const chatImages = new Map<string, Map<string, any>>();
   const kChunks = new Map<string, any[]>();
   const settings = new Map<string, unknown>();
+  const leases = new Map<string, { token: string; expiresAt: number }>();
+  let leaseSeq = 0;
   const chatMemory = new Map<string, any>();
   const files = new Map<string, { meta: any; data: Buffer }>();
   const customSteps = new Map<string, CustomStep>();
@@ -263,6 +265,20 @@ export function createMemoryRepositories(): Repositories {
     settings: {
       async get(key) { return settings.has(key) ? clone(settings.get(key)) as any : null; },
       async set(key, value) { settings.set(key, clone(value)); },
+      // Check-and-set with no await in between: atomic for everything sharing this store.
+      async claimLease(key, ttlMs, now = Date.now()) {
+        const held = leases.get(key);
+        if (held && held.expiresAt > now) return null;
+        const token = `lease_${++leaseSeq}`;
+        leases.set(key, { token, expiresAt: now + ttlMs });
+        return token;
+      },
+      async setLeaseExpiry(key, token, expiresAt) {
+        const held = leases.get(key);
+        if (!held || held.token !== token) return false;
+        held.expiresAt = expiresAt;
+        return true;
+      },
     },
     files: {
       async save(meta, data) { files.set(meta.fileId, { meta: clone(meta), data: Buffer.from(data) }); },

@@ -187,8 +187,8 @@ the real `widebed-automation` Firebase project; **Gmail send with the real suppo
 - Workflow search filters up to 500 workflows server-side (no full-text index).
 - Gmail "sender name" option from n8n is not supported (mail is sent as the connected account).
 - Sharing gives **view + run** only (never edit). Editing stays with the owner, the department manager and admins.
-- Failure alerts: cooldown is remembered per process — with several workers you can get one email per worker per cooldown.
-- Backup = workflows only (drafts, tags, department). Connections, run history, users and templates are not in it; restore adds switched-off copies.
+- Failure alerts: cooldown is a shared lease in Firestore (`systemLeases/alertCooldown:<workflowId>`), so several workers still send one email per workflow per cooldown. A failed send shortens the lease to 1 minute so a later failure can retry.
+- Backup = workflow drafts only (drafts, tags, department, connection *references*). Connections and their secrets, run history, users, templates, webhooks, settings, AI Staff and consent data are not in it; restore adds switched-off copies. The real platform backup is Firestore's own backup/PITR plus `ENCRYPTION_KEY` kept separately — see docs/DEPLOYMENT.md §H.
 - Assistant runs inside the API process (not the worker); with several API servers, a chat's browser tab and
   screenshot live on the server that ran it. Fine for one server; revisit when scaling.
 
@@ -259,7 +259,7 @@ the canvas) that opens a pop-up. New pages must use `<PageHeader>` so they get i
 - **Failure alerts** + **system settings** (Settings page, Super Admin): `SystemService` (`services/system-service.ts`),
   `GET/PUT /api/system/settings`, `POST /api/system/alerts/test`. Emails go through a Google connection with Gmail
   (`CredentialService.sendSystemEmail`). Only published runs alert; one email per workflow per cooldown.
-- **Backup / restore**: `GET /api/system/backup` (all workflows, no secrets). Restore runs in the browser: each workflow
+- **Backup / restore**: `GET /api/system/backup` (all workflow drafts + connection references, no secrets; not a full platform backup — see docs/DEPLOYMENT.md §H). Restore runs in the browser: each workflow
   goes through the normal import, so the same safety checks apply.
 - **Deployment checklist**: `docs/DEPLOYMENT.md`.
 

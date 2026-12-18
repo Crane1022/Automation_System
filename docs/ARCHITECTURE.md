@@ -252,8 +252,14 @@ retry it from the Executions page (pinned to the same version and trigger data).
 “resume tomorrow” waits are out of scope; use a Schedule Trigger for those.
 
 **Schedules** are BullMQ job schedulers keyed `wf:{workflowId}:{nodeId}`, created on activate /
-publish-while-active and removed on deactivate / delete. Each occurrence uses its job id as the
-idempotency key, so one occurrence never starts two runs.
+publish-while-active and removed on deactivate / delete (in-process timers without Redis; the
+`/cron/run-schedules` link on Vercel). All three take occurrence times and keys from
+`apps/api/src/services/schedule-occurrence.ts`: each occurrence's idempotency key is
+`sched:{nodeId}:{epochMs}`, so one occurrence never starts two runs even when two of them are active.
+*Interval* schedules are aligned to the Unix epoch (UTC): every 15 min → :00/:15/:30/:45, every 1 day → 00:00 UTC.
+BullMQ does not align `every` schedulers by itself (in 5.81.5 a new one starts at registration time and
+repeats from there), so the scheduler passes `startDate` = the next aligned slot, and the worker reads
+the slot from the job id (`repeat:<schedulerId>:<slotMs>`).
 
 **Schedule options.** The Schedule Trigger offers beginner modes — *once* (date + time), *daily*,
 *weekly* (days + time), *monthly* (day 1–31 or last day + time) — next to *interval* and *cron*

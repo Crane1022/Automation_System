@@ -115,7 +115,8 @@ describe('The group talking to the person and each other (discussion mode)', () 
     expect(spoken).toHaveLength(1);
     expect(spoken[0]).toMatchObject({ agentId: agentId['Gemini Girl'], text: 'Hello there, team!' });
     // One round where Gemini Girl spoke (so the group kept going), then one where both passed (so it stopped) — not the 3-round cap.
-    expect(calls['Gemini Girl']).toBe(2);
+    // Then Gemini Girl (asked first, so the lead) gets the wrap-up turn, and passes too (nothing to sum up).
+    expect(calls['Gemini Girl']).toBe(3);
     expect(calls['Claude Buddy']).toBe(2);
   });
 
@@ -124,7 +125,10 @@ describe('The group talking to the person and each other (discussion mode)', () 
     brain = (_p, system) => ({ answer: system.includes('You are Gemini Girl') ? 'Still going, Gemini here.' : 'Still going, Claude here.' });
     await request(app).post(`/api/group-chats/${chat.chatId}/messages`).set(as('it')).send({ text: 'Keep talking' });
     const after = await waitIdle(chat.chatId);
-    expect(after.messages.filter((m: any) => m.role === 'assistant')).toHaveLength(6); // 3 rounds × 2 colleagues
+    const spoken = after.messages.filter((m: any) => m.role === 'assistant');
+    expect(spoken).toHaveLength(7); // 3 rounds × 2 colleagues, then the lead's wrap-up
+    // (messages written in the same millisecond have no fixed order in the test store, so find it rather than take the last)
+    expect(spoken.filter((m: any) => m.kind === 'plan')).toMatchObject([{ agentId: agentId['Gemini Girl'] }]);
   });
 
   it('only the chosen AI employees answer when respondentIds is given', async () => {
@@ -138,21 +142,125 @@ describe('The group talking to the person and each other (discussion mode)', () 
     expect(spoken.every((m: any) => m.agentId === agentId['Gemini Girl'])).toBe(true);
   });
 
+  it('“@Gemini …” (first name is enough) only asks Gemini Girl; a colleague she @mentions joins in', async () => {
+    const chat = (await request(app).post('/api/group-chats').set(as('it')).send({ agentIds: [agentId['Gemini Girl'], agentId['Claude Buddy']] })).body;
+    brain = () => ({ answer: 'Only me should say this.' });
+    await request(app).post(`/api/group-chats/${chat.chatId}/messages`).set(as('it')).send({ text: '@Gemini what is a good welcome message?' });
+    let spoken = (await waitIdle(chat.chatId)).messages.filter((m: any) => m.role === 'assistant');
+    expect(spoken.length).toBeGreaterThan(0);
+    expect(spoken.every((m: any) => m.agentId === agentId['Gemini Girl'])).toBe(true);
+
+    const chat2 = (await request(app).post('/api/group-chats').set(as('it')).send({ agentIds: [agentId['Gemini Girl'], agentId['Claude Buddy']] })).body;
+    const said: Record<string, number> = {};
+    brain = (_p, system) => {
+      const name = system.includes('You are Gemini Girl') ? 'Gemini Girl' : 'Claude Buddy';
+      said[name] = (said[name] ?? 0) + 1;
+      if (said[name] > 1) return { answer: '[pass]' };
+      return { answer: name === 'Gemini Girl' ? 'Try “Welcome home!” — @Claude Buddy, would you change it?' : 'I would add the check-in time.' };
+    };
+    await request(app).post(`/api/group-chats/${chat2.chatId}/messages`).set(as('it')).send({ text: '@Gemini Girl suggest a welcome message' });
+    spoken = (await waitIdle(chat2.chatId)).messages.filter((m: any) => m.role === 'assistant');
+    expect(spoken.map((m: any) => m.agentId)).toEqual([agentId['Gemini Girl'], agentId['Claude Buddy']]);
+  });
+
+  it('tells each AI it is a real discussion, that it may use its own general knowledge, and which round it is in', async () => {
+    const chat = (await request(app).post('/api/group-chats').set(as('it')).send({ agentIds: [agentId['Gemini Girl'], agentId['Claude Buddy']] })).body;
+    const systems: string[] = [];
+    brain = (_p, system) => {
+      systems.push(system);
+      return { answer: systems.length <= 2 ? 'My view: yes.' : '[pass]' };
+    };
+    await request(app).post(`/api/group-chats/${chat.chatId}/messages`).set(as('it')).send({ text: 'Is a 3pm check-in normal for hotels?' });
+    await waitIdle(chat.chatId);
+    expect(systems[0]).toContain('answer fully from your own knowledge');
+    expect(systems[0]).toContain('like a real team discussion between different AIs');
+    expect(systems[0]).toContain("Answer the person's latest message in your own way");
+    expect(systems[2]).toContain('This is a follow-up round');
+  });
+
   it("offers the full 1:1-chat tool set (memory, calculator, workflows, Skills) gated by this AI employee's own capabilities", async () => {
     await makeAgent('Capable Bot', { workflows: true, skills: 'all' });
-    const chat = (await request(app).post('/api/group-chats').set(as('it')).send({ agentIds: [agentId['Gemini Girl'], agentId['Capable Bot']] })).body;
-    let seenSystem = '';
+    const chat = (await request(app).post('/api/group-chats').set(as('it')).send({ agentIds: [agentId['Capable Bot'], agentId['Gemini Girl']] })).body;
+    const seen: string[] = [];
     brain = (_p, system) => {
-      if (system.includes('You are Capable Bot')) seenSystem = system;
-      return { answer: '[pass]' };
+      if (system.includes('You are Capable Bot')) seen.push(system);
+      return { answer: seen.length === 1 ? 'Here is my idea.' : '[pass]' };
     };
+    // Capable Bot is first in the group, so it leads the wrap-up.
     await request(app).post(`/api/group-chats/${chat.chatId}/messages`).set(as('it')).send({ text: 'Anyone there?' });
     await waitIdle(chat.chatId);
+    // While discussing: look-up tools only — nobody can build, send or run anything.
+    expect(seen[0]).toContain('run_calculation');
+    expect(seen[0]).not.toContain('- run_workflow:');
+    expect(seen[0]).not.toContain('- skill_propose_workflow:');
+    expect(seen[0]).toContain('PLAN FIRST, ACT LATER');
+    // The wrap-up gets the full tool set.
+    const seenSystem = seen.find((x) => x.includes('WRAP-UP'))!;
+    expect(seenSystem).toBeTruthy();
     expect(seenSystem).toContain('run_calculation');
     expect(seenSystem).toContain('run_workflow');
     expect(seenSystem).toContain('skill_propose_workflow');
     // Never offered to a group turn (see AssistantService.toolsForParticipant): no browser session/live-view yet, and delegation is a separate, one-way system.
     expect(seenSystem).not.toContain('browser_open');
+  });
+});
+
+describe('Discuss first, then ONE plan for the person to approve', () => {
+  it('two AIs asked to build a workflow: neither builds it while discussing; the lead requests it once, and it waits for Approve', async () => {
+    await makeAgent('Planner A', { workflows: true, skills: 'all' });
+    await makeAgent('Planner B', { workflows: true, skills: 'all' });
+    const chat = (await request(app).post('/api/group-chats').set(as('it')).send({ agentIds: [agentId['Planner A'], agentId['Planner B']] })).body;
+    const before = (await repos.workflows.listAll(500)).length;
+    const turns: string[] = [];
+    brain = (_p, system) => {
+      const name = system.includes('You are Planner A') ? 'A' : 'B';
+      const phase = system.includes('WRAP-UP') ? 'lead' : 'discuss';
+      turns.push(`${name}:${phase}`);
+      // Both TRY to build it straight away while discussing — the tool isn't offered, so it can't happen.
+      if (phase === 'discuss' && turns.filter((t) => t.startsWith(name)).length === 1)
+        return { say: 'Drafting it', tool: 'skill_propose_workflow', input: { description: 'At 9am email new PMS bookings to ops and mark them sent.' } };
+      if (phase === 'discuss') return { answer: '[pass]' };
+      return { say: 'Agreed plan:\n- Every day at 9am\n- Email new bookings\n- Mark them sent', tool: 'skill_propose_workflow', input: { description: 'Every day at 9am, email each new PMS booking to ops@example.com and mark it sent so it is never emailed twice.' } };
+    };
+    await request(app).post(`/api/group-chats/${chat.chatId}/messages`).set(as('it')).send({ text: 'Create a workflow: email new PMS bookings at 9am and mark them sent' });
+    const after = await waitIdle(chat.chatId);
+    // Exactly one request, from the lead, waiting for the person — and nothing was created yet (low risk still asks in a group).
+    expect(after.chat.status).toBe('waiting');
+    const waiting = after.messages.filter((m: any) => m.status === 'waiting_approval');
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0]).toMatchObject({ agentId: agentId['Planner A'], kind: 'plan', pending: { tool: 'skill_propose_workflow' } });
+    expect(waiting[0].text).toContain('Agreed plan');
+    expect((await repos.workflows.listAll(500)).length).toBe(before);
+    expect(turns.at(-1)).toBe('A:lead');
+    // Approve → exactly one workflow.
+    brain = (prompt, system) => {
+      if (system.includes('You turn one plain-English automation request'))
+        return { name: 'Morning booking emails', nodes: [{ id: 'n1', type: 'trigger.manual', name: 'Start', config: {} }], connections: [] } as any;
+      return { answer: 'Drafted it — review it before publishing.' };
+    };
+    await request(app).post(`/api/group-chats/${chat.chatId}/decision`).set(as('it')).send({ approve: true });
+    const done = await waitIdle(chat.chatId);
+    expect((await repos.workflows.listAll(500)).length).toBe(before + 1);
+    // The finished message carries a button straight to the new draft.
+    const made = (await repos.workflows.listAll(500)).find((w) => w.name === 'Morning booking emails')!;
+    const reply = done.messages.find((m: any) => m.messageId === waiting[0].messageId);
+    expect(reply.links).toEqual([{ label: 'Open “Morning booking emails”', url: `/workflows/${made.workflowId}/edit` }]);
+  });
+
+  it('deleting a group that waits for approval withdraws the request and removes the chat', async () => {
+    const chat = (await request(app).post('/api/group-chats').set(as('it')).send({ agentIds: [agentId['Planner A'], agentId['Planner B']] })).body;
+    brain = (_p, system) =>
+      system.includes('WRAP-UP')
+        ? { say: 'Agreed plan:\n- Draft it', tool: 'skill_propose_workflow', input: { description: 'Every Monday at 8am email the week ahead bookings to ops@example.com.' } }
+        : { answer: '[pass]' };
+    await request(app).post(`/api/group-chats/${chat.chatId}/messages`).set(as('it')).send({ text: 'Make a Monday bookings email workflow' });
+    const after = await waitIdle(chat.chatId);
+    expect(after.chat.status).toBe('waiting');
+    const approvalId = after.messages.find((m: any) => m.status === 'waiting_approval').pending.approvalId;
+    expect((await request(app).delete(`/api/group-chats/${chat.chatId}`).set(as('it'))).status).toBe(204);
+    expect((await request(app).get(`/api/group-chats/${chat.chatId}`).set(as('it'))).status).toBe(404);
+    const stillPending = await ctx.approvals.list({ uid: 'it', role: 'super_admin', department: null } as any, 'pending');
+    expect(stillPending.find((a) => a.approvalId === approvalId)).toBeUndefined();
   });
 });
 

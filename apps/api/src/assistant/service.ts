@@ -32,7 +32,7 @@ import type { ApprovalService } from './approvals.js';
 import type { ToolGate } from './agent.js';
 import { browserTools, type BrowserSessions, type SavedFile } from './browser.js';
 import { KnowledgeService, knowledgeTools } from '../services/knowledge.js';
-import { CHAT_IMAGE_LIMITS, KNOWLEDGE_LIMITS, effectiveTools, myDay, ownCapableTools, type ChatImage } from '@widebed/shared';
+import { CHAT_IMAGE_LIMITS, KNOWLEDGE_LIMITS, effectiveTools, myDay, ownCapableTools, type ChatImage, type WorkflowDetailsForm } from '@widebed/shared';
 import { imageInfo } from '../services/image-info.js';
 import type { AuditFn } from '../services/audit.js';
 
@@ -781,6 +781,7 @@ export class AssistantService {
 
     let outcome: AgentOutcome;
     let failed = false;
+    let form = null as { form: WorkflowDetailsForm; draftJson: string } | null;
     try {
       const tools = await this.toolsFor(user, chatId, {
         agentId: agent.agentId,
@@ -809,6 +810,7 @@ export class AssistantService {
         onStep,
         signal: ctrl.signal,
         resume,
+        onForm: (f, draftJson) => (form = { form: f, draftJson }),
         maxRounds: agent.maxSteps,
         maxTokens: agent.maxOutputTokens,
         onAnswerText: (text) => this.emit(chatId, { type: 'text', messageId: reply.messageId, text }),
@@ -860,7 +862,7 @@ export class AssistantService {
         await this.d.browser?.close(chatId);
         break;
       default:
-        await save({ status: failed ? 'error' : 'done', text: outcome.text });
+        await save({ status: failed ? 'error' : 'done', text: outcome.text || (form ? 'A few details before I build it:' : ''), ...(form ? { form: form.form, formDraftJson: form.draftJson } : {}) });
     }
     await repo.updateChat(chatId, { ...base, status: 'idle', pendingJson: null });
   }

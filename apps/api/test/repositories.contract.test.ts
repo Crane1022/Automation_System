@@ -60,6 +60,23 @@ for (const [name, make] of targets) {
       expect((await r.versions.listByWorkflow(w.workflowId, 10)).map((v) => v.versionNumber)).toEqual([2, 1]);
     });
 
+    it('claimLease: one winner among concurrent claims, free again after expiry, only the holder can move it', async () => {
+      const r = await make();
+      const key = `lease_${suffix}`;
+      const t0 = Date.now();
+      const tokens = await Promise.all(Array.from({ length: 5 }, () => r.settings.claimLease(key, 60_000, t0)));
+      const winner = tokens.filter(Boolean);
+      expect(winner).toHaveLength(1);
+      expect(await r.settings.claimLease(key, 60_000, t0 + 59_999)).toBeNull();
+      expect(await r.settings.setLeaseExpiry(key, 'not-the-holder', t0)).toBe(false);
+      expect(await r.settings.setLeaseExpiry(key, winner[0]!, t0 + 1000)).toBe(true);
+      expect(await r.settings.claimLease(key, 60_000, t0 + 999)).toBeNull();
+      const next = await r.settings.claimLease(key, 60_000, t0 + 1000);
+      expect(next).toBeTruthy();
+      expect(next).not.toBe(winner[0]);
+      expect(await r.settings.setLeaseExpiry(key, winner[0]!, t0)).toBe(false); // taken over
+    });
+
     it('creates executions idempotently and keeps nested trigger data', async () => {
       const r = await make();
       const e = exe('idem');

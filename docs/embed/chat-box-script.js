@@ -37,6 +37,14 @@
     emailRequired: /^(true|1|yes)$/i.test(opt('emailRequired', 'false')),
     emergency: opt('emergency', ''),
     note: opt('note', 'We use these details only to help you.'),
+    // 16 Dec 2026 (Shortzy): 'pills' shows the bot's tap answers as small round buttons in a row; 'buttons' (default) stacks them.
+    choiceStyle: opt('choiceStyle', 'buttons') === 'pills' ? 'pills' : 'buttons',
+    // 16 Dec 2026: true = the first welcome option is filled in (the main action, e.g. "Find a place to stay").
+    primaryOption: /^(true|1|yes)$/i.test(opt('primaryOption', 'false')),
+    // 16 Dec 2026: 'cool' = white chat with grey-blue lines and grey bot bubbles (Shortzy); 'warm' (default) = Willow's cream look.
+    tone: opt('tone', 'warm') === 'cool' ? 'cool' : 'warm',
+    // 16 Dec 2026: true = each message also carries the last 30 messages of this chat (transcript), so a lead can keep the conversation.
+    sendTranscript: /^(true|1|yes)$/i.test(opt('sendTranscript', 'false')),
     // Tap-able choices under the welcome message (each sends its text as the visitor's message).
     options: Array.isArray(o.options) ? o.options.map(function (x) { return String(x).slice(0, 60); }).filter(Boolean).slice(0, 8) : []
   };
@@ -127,7 +135,8 @@
     '.me .t{align-self:flex-end;font-size:12px;opacity:.9}' +
     '.opts{align-self:flex-start;display:flex;flex-direction:column;gap:8px;width:86%}' +
     '.opt{text-align:left;border:1px solid ' + cfg.bubble + ';background:#fff;color:' + cfg.color + ';border-radius:12px;padding:10px 14px;min-height:44px;font-size:14px;font-weight:500;cursor:pointer}' +
-    '.opt:hover{background:' + cfg.bubble + ';color:#fff}.opts.done .opt{opacity:.5;cursor:default;background:#fff;color:' + cfg.color + '}' +
+    '.opt:hover{background:' + cfg.bubble + ';color:#fff}.opt.main{background:' + cfg.color + ';border-color:' + cfg.color + ';color:#fff}.opts.done .opt{opacity:.5;cursor:default;background:#fff;color:' + cfg.color + '}' +
+    '.opts.pills{flex-direction:row;flex-wrap:wrap;gap:6px;width:auto;max-width:92%}.opts.pills .opt{border-radius:999px;padding:6px 13px;min-height:40px;font-size:13px}' +
     '.note{align-self:center;text-align:center;font-size:14px;color:#2b2f33;padding:0 8px}.note button{border:0;background:none;color:' + cfg.color + ';font-weight:600;cursor:pointer;text-decoration:underline;font-size:13px}' +
     '.err{align-self:flex-start;background:#fdecea;color:#a3271f;border-radius:10px;padding:8px 12px;font-size:13px}' +
     '.newc{align-self:center;width:74%;border:1px solid #e6e8eb;border-radius:14px;padding:14px 18px;display:flex;flex-direction:column;gap:4px;margin-top:auto}' +
@@ -137,6 +146,7 @@
     '.places.one .pc{flex-basis:100%}.pc img{width:100%;height:132px;object-fit:cover;display:block;background:#f3ebe4}' +
     '.pc b{font-size:13.5px;line-height:1.35;padding:9px 11px 0}.pc span{font-size:12px;color:#6b5e55;padding:3px 11px 0}' +
     '.pc i{font-style:normal;font-size:12.5px;font-weight:700;color:' + cfg.color + ';padding:8px 11px 10px;margin-top:auto}' +
+    '.pc .pr{color:#1f1a17;font-size:12.5px;padding:2px 11px 0}.pc .ft{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:auto;padding:8px 11px 10px}.pc .ft i{padding:0;margin:0}.pc .ft small{font-size:11px;color:#6b5e55;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
     '.askf{align-self:flex-start;width:88%;border:1px solid #e6e8eb;border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:9px}' +
     '.askf label{display:block;font-size:12px;font-weight:500;color:#3d4550;margin-bottom:3px}.askf label i{font-weight:400;color:#6b7480;font-style:normal}' +
     '.askf input,.askf select,.askf textarea{width:100%;border:1px solid #d5d9de;border-radius:9px;padding:8px 10px;font-size:14px;background:#fff;color:#1b1f24;outline:none;font-family:inherit}' +
@@ -185,6 +195,14 @@
     '<svg class="ic-chat" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22z"/><path d="M8 12h.01M12 12h.01M16 12h.01"/></svg>' +
     '<svg class="ic-x" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>';
 
+  // The 'cool' tone swaps the warm cream colours for white and grey-blue.
+  if (cfg.tone === 'cool') {
+    var css = root.querySelector('style');
+    var COOL = [['.bot{align-self:flex-start;max-width:86%;background:#fff;border:1px solid #f0e4da', '.bot{align-self:flex-start;max-width:86%;background:#f1f4f6;border:1px solid #f1f4f6'],
+      ['#fffaf6', '#ffffff'], ['#f0e4da', '#e3ebed'], ['#ecdccf', '#d5e0e2'], ['#f5ece4', '#edf2f3'], ['#6b5e55', '#55686c'],
+      ['#1f1a17', '#17262a'], ['#fff0e5', '#e0f4f4'], ['#f3ebe4', '#e8f0f1'], ['rgba(60,30,10,', 'rgba(10,60,60,']];
+    if (css) css.textContent = COOL.reduce(function (t, r) { return t.split(r[0]).join(r[1]); }, css.textContent);
+  }
   var panel = root.querySelector('.panel');
   var log = root.querySelector('.log');
   var details = root.querySelector('.details');
@@ -252,13 +270,14 @@
   // ---------- [[place: Name | Photo | Link | Area]] photo cards from the bot ----------
   var PLACE = /\[\[\s*place\s*:\s*([^\]]+?)\]\]/gi;
   // Only photos and links from these websites are shown.
-  var PLACE_OK = /^https:\/\/(www\.)?shortstay\.com\.my\//i;
+  // 16 Dec 2026: klshortstay.com.my too (Shortzy links each card to the website the visitor is on).
+  var PLACE_OK = /^https:\/\/(www\.)?(kl)?shortstay\.com\.my\//i;
   function parsePlaces(text) {
     var list = [];
     var rest = String(text).replace(PLACE, function (all, inner) {
       var p = inner.split('|').map(function (s) { return s.trim(); });
       if (p.length >= 3 && p[0] && PLACE_OK.test(p[1]) && PLACE_OK.test(p[2])) {
-        list.push({ name: p[0].slice(0, 90), img: p[1], url: p[2], area: (p[3] || '').slice(0, 60) });
+        list.push({ name: p[0].slice(0, 90), img: p[1], url: p[2], area: (p[3] || '').slice(0, 60), price: (p[4] || '').slice(0, 60) });
       }
       return '';
     });
@@ -291,9 +310,22 @@
       a.appendChild(img);
       a.appendChild(b);
       if (pl.area) { var s = document.createElement('span'); s.textContent = pl.area; a.appendChild(s); }
+      // 16 Dec 2026: an optional 5th part is the price line ("from RM 160 / night").
+      if (pl.price) { var pr = document.createElement('span'); pr.className = 'pr'; pr.textContent = pl.price; a.appendChild(pr); }
       var go = document.createElement('i');
       go.textContent = 'View & book →';
-      a.appendChild(go);
+      // The footer also names the website the card opens, e.g. klshortstay.com.my.
+      var host = '';
+      try { host = new URL(pl.url).hostname.replace(/^www\./, ''); } catch (e) { host = ''; }
+      if (host) {
+        var ft = document.createElement('span');
+        ft.className = 'ft';
+        var hs = document.createElement('small');
+        hs.textContent = host;
+        ft.appendChild(go);
+        ft.appendChild(hs);
+        a.appendChild(ft);
+      } else a.appendChild(go);
       box.appendChild(a);
     });
     return box;
@@ -437,7 +469,8 @@
     if (ask && ask.fields) {
       var one = ask.fields.length === 1 && ask.fields[0].type === 'choice' ? ask.fields[0] : null;
       // A single choice (e.g. the "How can I help?" menu) shows as tap-to-answer buttons, not a form.
-      log.insertBefore(one ? choiceButtons(one.choices, function (c) { return one.label + ': ' + c; }) : askForm(ask.fields), dots);
+      // A choice labelled "Next" sends just the tapped text (e.g. "Find a place to stay"); others send "Label: choice".
+      log.insertBefore(one ? choiceButtons(one.choices, function (c) { return /^next$/i.test(one.label) ? c : one.label + ': ' + c; }, cfg.choiceStyle === 'pills') : askForm(ask.fields), dots);
     }
     log.scrollTop = log.scrollHeight;
     if (save) {
@@ -470,13 +503,13 @@
   var pending = '';   // what the visitor asked before giving their details
 
   /** Tap-able answer buttons; toText turns the tapped choice into the message that is sent. */
-  function choiceButtons(choices, toText) {
+  function choiceButtons(choices, toText, pills, mainFirst) {
     var box = document.createElement('div');
-    box.className = 'opts';
-    choices.forEach(function (text) {
+    box.className = 'opts' + (pills ? ' pills' : '');
+    choices.forEach(function (text, i) {
       var b = document.createElement('button');
       b.type = 'button';
-      b.className = 'opt';
+      b.className = 'opt' + (mainFirst && i === 0 ? ' main' : '');
       b.textContent = text;
       b.addEventListener('click', function () {
         if (busy || ended || box.classList.contains('done')) return;
@@ -493,7 +526,7 @@
   function welcome() {
     add('bot', profile && profile.name ? cfg.welcome.replace(/^Hi!?/, 'Hi ' + profile.name + '!') : cfg.welcome, false);
     if (!cfg.options.length) return;
-    log.insertBefore(choiceButtons(cfg.options, null), dots);
+    log.insertBefore(choiceButtons(cfg.options, null, false, cfg.primaryOption), dots);
   }
 
   /** Send a question; first ask for the visitor's details if we do not have them yet. */
@@ -650,7 +683,26 @@
     input.value = '';
     ask(text);
   }
+  /** The chat so far as plain text (cards and forms written out), for the workflow to keep with a lead. Times are Malaysia time. */
+  function transcript() {
+    return history.filter(function (h) { return h.k === 'me' || h.k === 'bot'; }).slice(-30).map(function (h) {
+      var t = String(h.k === 'bot' ? unJson(h.t) : h.t)
+        .replace(/\[\[\s*place\s*:\s*([^\]]+?)\]\]/gi, function (all, inner) { var p = inner.split('|').map(function (x) { return x.trim(); }); return 'Card: ' + p[0] + (p[4] ? ' (' + p[4] + ')' : '') + (p[2] ? ' ' + p[2] : ''); })
+        .replace(/\[\[\s*ask\s*:\s*([\s\S]*?)\]\]/gi, function (all, inner) {
+          var fs = inner.split(/;|\n/).map(parseField).filter(Boolean);
+          // One choice = tap buttons: keep the choices. Several boxes = a form: keep the box names.
+          if (fs.length === 1 && fs[0].type === 'choice') return '(Buttons: ' + fs[0].choices.join(' · ') + ')';
+          return '(Form: ' + fs.map(function (f) { return f.label; }).join(', ') + ')';
+        })
+        .replace(/\[\[[^\]]*\]\]/g, '').trim();
+      var at = '';
+      try { at = new Date((h.a || Date.now()) + 8 * 3600000).toISOString().slice(0, 19); } catch (e) { at = ''; }
+      return { from: h.k === 'me' ? 'Visitor' : cfg.title, text: t.slice(0, 1500), at: at };
+    });
+  }
+
   function call(extra, fallback) {
+    if (cfg.sendTranscript && extra && extra.action === 'message') extra.transcript = transcript();
     busy = true;
     send.disabled = true;
     go.disabled = true;

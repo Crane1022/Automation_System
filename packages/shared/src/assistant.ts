@@ -37,15 +37,58 @@ export interface AssistantMessage {
   steps: AssistantStep[];
   /** Which AI employee said this (group chats only — a single-agent chat's agentId is on the chat itself). */
   agentId?: string | null;
+  /** Group chats: 'plan' = the lead's wrap-up with the ONE plan the group agreed on. */
+  kind?: 'plan' | null;
+  /** Buttons to what an approved action made, e.g. "Open workflow" → /workflows/wf_…/edit (in-app paths only). */
+  links?: { label: string; url: string }[];
   /** An action waiting for “Approve / Don’t do it”. */
   pending?: { tool: string; label: string; details: string; level?: 1 | 2 | 3 | 4; target?: string; approvalId?: string | null; expiresAt?: string | null } | null;
   files?: AssistantFile[];
+  /** A drafted workflow waiting for the person to choose its missing details (connections, collection, fields). */
+  form?: WorkflowDetailsForm | null;
+  /** Server side only: the drafted workflow the form fills in (never trusted from the browser). */
+  formDraftJson?: string | null;
   /** Files the person attached (only their text was given to the AI; the files are not kept). */
   attachments?: { name: string; kind: string; chars: number }[];
   /** Photos the person attached (kept small, inside the chat; shown with GET …/images/:imageId). */
   images?: { imageId: string; name: string; width: number; height: number }[];
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * Missing details of an AI-drafted workflow, asked as choices before anything is saved.
+ *   credential — which connection a step uses (choices: the person's connections of that type)
+ *   collection — which Firebase collection (choices: that connection's allowed collections)
+ *   field      — which field of those records (choices: fields found in real records)
+ *   text       — a value nobody can list (a Telegram chat id, a recipient)
+ * A question with `dependsOn` shows only the options whose `for` matches the chosen answers,
+ * joined with "|" in the same order (e.g. "cred_1|offlineBookings").
+ */
+export interface WorkflowDetailsQuestion {
+  id: string;
+  kind: 'credential' | 'collection' | 'field' | 'text';
+  label: string;
+  help?: string;
+  options?: { value: string; label: string; for?: string }[];
+  dependsOn?: string[];
+  /** Field questions: the person may type a field name that does not exist yet (e.g. a new "alert sent" flag). */
+  allowNew?: boolean;
+  /** Pre-chosen answer (the only option, or the AI's own value when it is real). */
+  value?: string;
+  /** True when there was exactly one choice, so it was picked for the person. */
+  auto?: boolean;
+  optional?: boolean;
+}
+
+export interface WorkflowDetailsForm {
+  formId: string;
+  workflowName: string;
+  questions: WorkflowDetailsQuestion[];
+  status: 'open' | 'done';
+  workflowId?: string | null;
+  /** The answers given (shown read-only once done). */
+  answers?: Record<string, string>;
 }
 
 export interface AssistantChat {

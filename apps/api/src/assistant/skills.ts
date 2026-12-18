@@ -8,6 +8,7 @@ import type { CredentialService } from '../services/credential-service.js';
 import type { AuditFn } from '../services/audit.js';
 import { newId, nowIso } from '../lib/ids.js';
 import type { AgentTool, ToolContext } from './agent.js';
+import { askForDetails, doneNote, readyProblems, saveDraftWorkflow } from './workflow-details.js';
 
 /**
  * AI Skills (Phase 3) — well-defined business capabilities an AI employee can discover and run.
@@ -365,7 +366,7 @@ export const generateOwnerStatementSummary: Skill<{ unitCode: string; month: str
 
 const GENERATOR_NODE_TYPES = [
   { type: 'trigger.manual', displayName: 'Manual trigger', note: 'config: {}' },
-  { type: 'trigger.schedule', displayName: 'Schedule trigger', note: 'config: { "mode": "cron", "cron": "0 9 * * *", "timezone": "Asia/Kuala_Lumpur" } (24h server time) — "mode" must be set to "cron" or the cron field is ignored; use this for "every day/morning at...", never for "read every active booking" (there is no step that pulls a whole list from the PMS — use the PMS/TMS event trigger for per-booking requests instead)' },
+  { type: 'trigger.schedule', displayName: 'Schedule trigger', note: 'config: { "mode": "cron", "cron": "0 9 * * *", "timezone": "Asia/Kuala_Lumpur" } (24h server time) — "mode" must be set to "cron" or the cron field is ignored; use this for "every day/morning at..."; to work through a list of records at that time, follow it with a Firebase Read step (query); for "the moment a booking is created/changed" use the PMS/TMS event trigger instead' },
   { type: 'trigger.event', displayName: 'PMS/TMS event trigger', note: 'config: { "eventName": "booking.created" } — fires once per matching event reported by the PMS/TMS (e.g. booking.created, booking.updated, booking.cancelled); prefer this over a schedule whenever the request reacts to something happening to a booking, not to a fixed time of day' },
   { type: 'trigger.webhook', displayName: 'Webhook trigger', note: 'config: { "method": "POST", "requireSignature": false, "responseMode": "immediate" } — starts the workflow when an outside system calls its own unique URL (shown to a person after the draft is saved)' },
   { type: 'logic.if', displayName: 'If', note: 'config: { "conditions": [{ "left": "{{ $json.status }}", "operator": "equals", "right": "open" }], "combine": "and" } — at least one condition is required; operator is one of equals, notEquals, contains, greaterThan, lessThan, isEmpty, isNotEmpty (not "field"/"op"/"value")' },
@@ -377,11 +378,19 @@ const GENERATOR_NODE_TYPES = [
   { type: 'comm.ghlMessage', displayName: 'WhatsApp / SMS (GoHighLevel)', note: 'config: { "channel": "WhatsApp", "to": "phone", "phone": "{{ $json.phone }}", "locationId": "REPLACE_ME", "message": "..." } — locationId cannot be blank; use the exact text REPLACE_ME so a person notices it in the editor' },
   { type: 'comm.telegram', displayName: 'Telegram message', note: 'config: { "chatId": "REPLACE_ME", "text": "..." } — chatId cannot be blank; use the exact text REPLACE_ME so a person notices it in the editor' },
   { type: 'comm.gmailSend', displayName: 'Gmail send email', note: 'config: { "to": "{{ $json.guestEmail }}", "cc": "", "bcc": "", "subject": "...", "body": "..." } — "to" and "subject" are required; cc/bcc are optional, comma-separate several addresses; use this whenever the request says "email", not comm.ghlMessage/comm.telegram which are WhatsApp/SMS/Telegram only' },
+  // Firebase (16 Dec 2026): read and update only — never create or delete. The AI can't pick the
+  // Firebase connection (nodes here have no credentialId), so a draft touches no database until a
+  // person chooses one in the editor, and that connection's allowed-collections list still applies.
+  { type: 'data.firebaseRead', displayName: 'Firebase Read', note: 'config: { "mode": "query", "collection": "bookings", "where": [{ "field": "reminderStatus", "op": "!=", "value": "sent" }], "limit": 100 } — one output item per matching document ({ id, path, ...fields }); ops are ==, !=, <, <=, >, >=, array-contains, in; mode "get" with "docId": "{{ $json.bookingId }}" reads one document. Use this with a schedule trigger to pull a list of records (e.g. "every morning, find bookings not yet emailed"). If the collection or field name is not known, write REPLACE_ME' },
+  { type: 'data.firebaseUpdate', displayName: 'Firebase Update', note: 'config: { "collection": "bookings", "docId": "{{ $json.id }}", "data": "{ \"reminderStatus\": \"sent\", \"reminderSentAt\": { \"$timestamp\": \"now\" } }" } — changes only the given fields of an existing document; "data" is a JSON object as text; put it AFTER the step whose success it records (e.g. after the email), so a failed send is not marked as sent. If the collection or field name is not known, write REPLACE_ME' },
 ] as const;
+
+/** Node types in a draft that WRITE to a database — called out on the guide note. */
+const WRITES_DATA = new Set<string>(['data.firebaseUpdate']);
 
 // The system prompt below tells the model to use only these types, but a model can still say
 // anything — z.enum is what actually keeps a drafted workflow to this safe subset (no code steps,
-// no Firestore writes) rather than trusting prompt text alone.
+// no Firestore creates or deletes) rather than trusting prompt text alone.
 const GENERATOR_TYPE_IDS = GENERATOR_NODE_TYPES.map((n) => n.type) as [string, ...string[]];
 
 const proposalSchema = z.object({
@@ -407,8 +416,11 @@ function buildGuideStickyNote(description: string, definition: WorkflowDefinitio
   }
   for (const node of definition.nodes) {
     for (const [key, value] of Object.entries(node.config ?? {})) {
-      if (value === 'REPLACE_ME') steps.push(`Fill in "${key}" on "${node.name}" — it's a placeholder, not a real value.`);
+      if (typeof value === 'string' && value.includes('REPLACE_ME')) steps.push(`Fill in "${key}" on "${node.name}" — it has a REPLACE_ME placeholder, not a real value.`);
     }
+  }
+  for (const node of definition.nodes) {
+    if (WRITES_DATA.has(node.type)) steps.push(`"${node.name}" WRITES to Firebase: check its collection, document ID and the fields it changes.`);
   }
   steps.push('Use "Run once" with sample data to check it actually does what you asked.');
   const lines = [
@@ -420,37 +432,51 @@ function buildGuideStickyNote(description: string, definition: WorkflowDefinitio
     ...steps.map((s, i) => `${i + 1}. ${s}`),
     '',
     'This stays inactive and unpublished until a person reviews and publishes it — nothing runs on its own yet.',
-    'Built only from: manual/schedule/PMS event/webhook triggers, if/switch/filter, wait, date & time, edit fields, and WhatsApp/SMS, Telegram or email. Anything your request needed outside that list was left out — add or edit steps yourself in the editor if so.',
+    'Built only from: manual/schedule/PMS event/webhook triggers, if/switch/filter, wait, date & time, edit fields, Firebase read/update, and WhatsApp/SMS, Telegram or email. Anything your request needed outside that list was left out — add or edit steps yourself in the editor if so.',
   ];
   return { id: 'ai-guide', text: lines.join('\n').slice(0, 5000), position: { x: -40, y: -300 }, width: 460, height: 280, color: 'yellow' };
 }
 
-export const proposeWorkflow: Skill<{ description: string }, { workflowId: string; name: string; nodeCount: number; editUrl: string }> = {
+/** What propose_workflow returns: a saved draft, or (in a chat) the questions still to answer before it is saved. */
+type ProposeOut =
+  | { workflowId: string; name: string; nodeCount: number; editUrl: string }
+  | { needsDetails: true; name: string; questionCount: number; note: string };
+
+export const proposeWorkflow: Skill<{ description: string }, ProposeOut> = {
   id: 'propose_workflow',
   name: 'Propose Workflow',
-  description: 'Drafts a new workflow from a plain description (trigger + steps) and saves it as an unpublished draft for a person to review. Never runs or publishes it.',
+  description: 'Drafts a new workflow from a plain description (trigger + steps) and saves it as an unpublished draft for a person to review. Never runs or publishes it. Write the description from THIS conversation, in full: what starts it, what is checked, who gets which message (with the real wording) and when. Never reuse the input example or an earlier draft.',
   category: 'automation',
   version: 1,
   status: 'active',
   input: z.object({ description: z.string().min(10).max(2000) }),
-  inputExample: '{ "description": "Every morning at 9am, find overdue maintenance issues and send them to the ops Telegram group." }',
-  output: z.object({ workflowId: z.string(), name: z.string(), nodeCount: z.number(), editUrl: z.string() }),
+  inputExample: '{ "description": "<the person\'s own request in full: trigger, conditions, who gets what message and when>" }',
+  output: z.union([
+    z.object({ workflowId: z.string(), name: z.string(), nodeCount: z.number(), editUrl: z.string() }),
+    z.object({ needsDetails: z.literal(true), name: z.string(), questionCount: z.number(), note: z.string() }),
+  ]),
   requiredCapabilities: ['workflows'],
   risk: 2,
   approvalLabel: (i) => `Draft a new (unpublished) workflow from: "${i.description.slice(0, 200)}"`,
   label: () => 'Drafting a workflow from your description',
   target: 'Workflows',
   timeoutMs: 45_000,
-  async run(ctx, input) {
+  async run(ctx, input, tool) {
     if (!ctx.aiCredentialId) throw new Error('No AI service is set up to draft workflows.');
+    // Names of existing workflows, so a new draft is not just a copy of one the team already has.
+    // Only workflows this person could see anyway (their department's, else their own).
+    const seen = ctx.department ? ctx.repos.workflows.listByDepartment(ctx.department, 40) : ctx.repos.workflows.listByOwner(ctx.user.uid, 40);
+    const existing = (await seen.catch(() => [])).map((w) => w.name).filter(Boolean).slice(0, 40);
     const catalogue = GENERATOR_NODE_TYPES.map((n) => `- ${n.type} (${n.displayName}): ${n.note}`).join('\n');
     const system = [
       'You turn one plain-English automation request into a Widebed workflow definition.',
       'Reply with EXACTLY ONE JSON object, nothing else: { "name": "...", "nodes": [ { "id": "n1", "type": "...", "name": "...", "config": { ... } } ], "connections": [ { "source": "n1", "target": "n2" } ] }',
       'Use ONLY these node types (anything else will be rejected):',
       catalogue,
+      'Build exactly what THIS request asks for: its own trigger, timing, conditions, recipients and message wording. Do not fall back to a generic example (e.g. a 9am schedule, booking.created or a Telegram alert) unless the request really says so.',
+      existing.length ? `Workflows that already exist (do not just copy one of them; give the new one its own clear name): ${existing.join('; ')}` : '',
       'Rules: exactly one trigger node (trigger.manual, trigger.schedule, trigger.event or trigger.webhook), it must be first; every other node must be reachable from it through "connections"; ids are short strings unique within this workflow; leave a connection id\'s own system/credential fields blank for a person to fill in rather than inventing one; if the request needs something none of these node types can do (e.g. pulling a whole list of records on demand), still draft the closest honest version with the nodes available rather than inventing a node type or silently skipping the requirement.',
-    ].join('\n');
+    ].filter(Boolean).join('\n');
     const res = await ctx.credentials.ai(ctx.aiCredentialId, ctx.department, { system, prompt: input.description, json: true, maxTokens: 2000 }, {});
     let raw: unknown;
     try {
@@ -472,27 +498,32 @@ export const proposeWorkflow: Skill<{ description: string }, { workflowId: strin
     // node, a disconnected graph, bad per-node config) is a real problem and blocks saving it.
     const errors = issues.filter((i) => i.severity === 'error' && i.field !== 'credentialId');
     if (errors.length) throw new Error(`The drafted workflow is not valid yet: ${errors.map((e) => e.message).join('; ')}. Try describing the request more precisely.`);
+    const name = proposal.data.name.slice(0, 120);
+    // With a person in the chat, nothing half-finished is saved: whatever the AI couldn't know
+    // (connections, collection, field names) is asked as choices first, and the workflow is saved
+    // only once it passes the same check Publish uses (workflow-details.ts). With nobody watching
+    // (a scheduled run), the draft is saved as before, with a note listing what to fill in.
+    if (tool?.onForm) {
+      const asked = await askForDetails({ user: ctx.user, department: ctx.department, credentials: ctx.credentials, registry: ctx.registry }, { name, description: input.description, definition });
+      if (asked.blockers.length) throw new Error(asked.blockers.join(' '));
+      if (asked.questions.length) {
+        const auto = asked.questions.filter((q) => q.auto).length;
+        tool.onForm({ formId: newId('frm'), workflowName: name, questions: asked.questions, status: 'open' }, JSON.stringify(asked.draft));
+        return {
+          needsDetails: true,
+          name,
+          questionCount: asked.questions.length - auto,
+          note: `Nothing is saved yet. A card under your reply asks the person ${asked.questions.length - auto || 'to confirm'} detail(s) (connections, collection, field names) with real choices; when they press "Build workflow" it is checked and saved, ready to publish. Tell them that in one short sentence — don't list the questions or invent the answers.`,
+        };
+      }
+      const left = readyProblems(definition, ctx.registry);
+      if (left.length) throw new Error(`The drafted workflow is not ready yet: ${left.join('; ')}.`);
+      definition.settings = { ...definition.settings, stickyNotes: [doneNote(input.description, definition, ctx.user.name)] };
+      const done = await saveDraftWorkflow(ctx.repos, ctx.user, ctx.department, name, input.description, definition);
+      return { workflowId: done.workflowId, name: done.name, nodeCount: definition.nodes.length, editUrl: `/workflows/${done.workflowId}/edit` };
+    }
     definition.settings = { ...definition.settings, stickyNotes: [buildGuideStickyNote(input.description, definition, issues)] };
-    const now = nowIso();
-    const wf: Workflow = {
-      workflowId: newId('wf'),
-      name: proposal.data.name.slice(0, 120),
-      description: `Drafted by ${ctx.user.name} from: "${input.description.slice(0, 200)}" — review before publishing.`,
-      folderId: null,
-      ownerId: ctx.user.uid,
-      department: ctx.department,
-      status: 'inactive',
-      tags: ['ai-drafted'],
-      sharedWith: [],
-      draftDefinition: definition,
-      publishedVersion: null,
-      publishedVersionId: null,
-      eventTriggers: [],
-      createdAt: now,
-      updatedAt: now,
-      publishedAt: null,
-    };
-    await ctx.repos.workflows.create(wf);
+    const wf = await saveDraftWorkflow(ctx.repos, ctx.user, ctx.department, name, input.description, definition);
     return { workflowId: wf.workflowId, name: wf.name, nodeCount: definition.nodes.length, editUrl: `/workflows/${wf.workflowId}/edit` };
   },
 };

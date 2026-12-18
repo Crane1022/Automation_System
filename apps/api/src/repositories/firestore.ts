@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { FieldValue, Timestamp, type Firestore, type Query } from 'firebase-admin/firestore';
 import type { Credential, CustomStep, Execution, ExecutionStep, Workflow, WorkflowVersion } from '@widebed/shared';
 import { TERMINAL_STATUSES } from '@widebed/shared';
@@ -16,6 +17,7 @@ import type { AuditLog, CommsConsent, CommsLogEntry, CredentialUsage, ExecutionF
  *   webhookEndpoints/{webhookId}
  *   auditLogs/{logId}
  *   systemSettings/{settingId}
+ *   systemLeases/{key}                            short-lived cross-process claims (alert cooldowns); `expireAt` for TTL
  *
  * Execution and step documents carry `expireAt` (Timestamp). A Firestore TTL
  * policy on that field enforces the retention period (see docs/DEPLOYMENT.md).
@@ -45,6 +47,7 @@ export function createFirestoreRepositories(db: Firestore, opts: { retentionDays
     webhooks: db.collection('webhookEndpoints'),
     audit: db.collection('auditLogs'),
     settings: db.collection('systemSettings'),
+    leases: db.collection('systemLeases'),
     chatMemory: db.collection('workflowChatMemory'),
     files: db.collection('workflowFiles'),
     customSteps: db.collection('customSteps'),
@@ -471,6 +474,28 @@ export function createFirestoreRepositories(db: Firestore, opts: { retentionDays
     settings: {
       async get(key) { const raw = data<any>(await C.settings.doc(key).get()); return raw ? (raw.settingValue as any) : null; },
       async set(key, value) { await C.settings.doc(key).set({ settingValue: value, updatedAt: new Date().toISOString() }); },
+      async claimLease(key, ttlMs, now = Date.now()) {
+        // A transaction: when several workers race, Firestore retries the losers, which then see the winner's claim.
+        const ref = C.leases.doc(encodeURIComponent(key));
+        return db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          const held = snap.exists ? Number(snap.get('expiresAt')) : 0;
+          if (held > now) return null;
+          const token = randomUUID();
+          // expireAt lets an optional Firestore TTL policy delete old claims; correctness only uses expiresAt.
+          tx.set(ref, { key, token, expiresAt: now + ttlMs, claimedAt: new Date(now).toISOString(), expireAt: Timestamp.fromMillis(now + ttlMs + 86_400_000) });
+          return token;
+        });
+      },
+      async setLeaseExpiry(key, token, expiresAt) {
+        const ref = C.leases.doc(encodeURIComponent(key));
+        return db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists || snap.get('token') !== token) return false;
+          tx.set(ref, { ...snap.data(), expiresAt, expireAt: Timestamp.fromMillis(expiresAt + 86_400_000) });
+          return true;
+        });
+      },
     },
 
     files: {

@@ -1,7 +1,10 @@
 import { Queue, Worker, type ConnectionOptions, type RepeatOptions } from 'bullmq';
-import cronParser from 'cron-parser';
-import { DATE_RE, TIME_RE, scheduleCron, type WorkflowNode, type WorkflowVersion } from '@widebed/shared';
+import { scheduleCron, type WorkflowNode, type WorkflowVersion } from '@widebed/shared';
 import { scheduleTriggerSchema, type ScheduleConfig } from '@widebed/nodes';
+import { intervalMs, intervalSlotAfter, nextRun, occurrenceFromPlanned, occurrenceKey } from './schedule-occurrence.js';
+
+// Occurrence maths lives in schedule-occurrence.ts; re-exported for existing callers.
+export { nextRun, onceAt } from './schedule-occurrence.js';
 
 /**
  * Keeps Schedule Trigger nodes of ACTIVE, PUBLISHED workflows registered.
@@ -19,34 +22,11 @@ export interface Scheduler {
   close(): Promise<void>;
 }
 
-const UNIT = { minutes: 60_000, hours: 3_600_000, days: 86_400_000 } as const;
-
 export function scheduleNodes(version: WorkflowVersion | null): { node: WorkflowNode; cfg: ScheduleConfig }[] {
   if (!version) return [];
   return version.nodes
     .filter((n) => n.type === 'trigger.schedule' && !n.disabled)
     .map((n) => ({ node: n, cfg: scheduleTriggerSchema.parse(n.config ?? {}) }));
-}
-
-/** The exact moment of a "once" schedule (ms), or null if the date/time is incomplete. */
-export function onceAt(cfg: ScheduleConfig): number | null {
-  const d = DATE_RE.exec(cfg.date);
-  const pattern = scheduleCron(cfg);
-  if (!d || !TIME_RE.test(cfg.time) || !pattern) return null;
-  // Let cron-parser do the time-zone maths: the first match starting two days before
-  // the chosen date is exactly that date and time in the chosen time zone.
-  const from = new Date(Date.UTC(+d[1], +d[2] - 1, +d[3]) - 2 * 86_400_000);
-  return cronParser.parseExpression(pattern, { tz: cfg.timezone, currentDate: from }).next().getTime();
-}
-
-/** Next fire time after `from` (ms), or null when it will never run again (a "once" in the past). */
-export function nextRun(cfg: ScheduleConfig, from: number): number | null {
-  if (cfg.mode === 'interval') return from + cfg.every * UNIT[cfg.unit];
-  if (cfg.mode === 'once') {
-    const at = onceAt(cfg);
-    return at !== null && at > from ? at : null;
-  }
-  return cronParser.parseExpression(scheduleCron(cfg)!, { tz: cfg.timezone, currentDate: new Date(from) }).next().getTime();
 }
 
 /* ------------------------------------------------------------------ in-process */
@@ -77,7 +57,7 @@ export class InProcessScheduler implements Scheduler {
     const t = setTimeout(() => {
       if (at > Date.now() + 1000) return this.arm(workflowId, nodeId, cfg, Date.now()); // long delay re-arm
       this.arm(workflowId, nodeId, cfg, at);
-      void this.fire?.(workflowId, nodeId, new Date(at).toISOString(), `sched:${nodeId}:${at}`).catch((e) => console.error('[scheduler]', e.message));
+      void this.fire?.(workflowId, nodeId, new Date(at).toISOString(), occurrenceKey(nodeId, at)).catch((e) => console.error('[scheduler]', e.message));
     }, Math.max(0, delay));
     t.unref();
     this.timers.set(key, t);
@@ -101,6 +81,24 @@ export class InProcessScheduler implements Scheduler {
 /* ------------------------------------------------------------------ BullMQ */
 
 export const SCHEDULE_QUEUE = 'wb-schedules';
+
+/**
+ * The occurrence a BullMQ schedule job stands for. Uses the same key as the in-process timer
+ * and /cron/run-schedules (not the BullMQ job id), so an occurrence that more than one of them
+ * picks up is deduplicated instead of run twice.
+ *
+ * The slot is read from the job id, which BullMQ's Lua scripts set to `repeat:<schedulerId>:<slotMs>`
+ * for every job-scheduler job: that is the value BullMQ itself scheduled. timestamp + opts.delay is
+ * the fallback for other id shapes. (Checked on BullMQ 5.81.5 + Redis 7.4: promote() sets job.delay
+ * to 0 but keeps opts.delay, so the fallback also gives the slot for a promoted job; the id is
+ * preferred because it does not depend on that.)
+ */
+export function bullJobOccurrence(job: { id?: string | null; timestamp: number; opts: { delay?: number }; data: { nodeId: string; everyMs?: number | null } }) {
+  const fromId = /^repeat:.+:(\d+)$/.exec(job.id ?? '');
+  const planned = fromId ? Number(fromId[1]) : job.timestamp + (job.opts.delay ?? 0);
+  const at = occurrenceFromPlanned(planned, job.data.everyMs);
+  return { at, scheduledFor: new Date(at).toISOString(), key: occurrenceKey(job.data.nodeId, at) };
+}
 
 export class BullScheduler implements Scheduler {
   readonly mode = 'redis' as const;
@@ -126,8 +124,20 @@ export class BullScheduler implements Scheduler {
     for (const { node, cfg } of wanted) {
       const key = `${prefix}${node.id}`;
       let repeat: RepeatOptions;
+      let every: number | null = null;
       if (cfg.mode === 'interval') {
-        repeat = { every: cfg.every * UNIT[cfg.unit] };
+        // Epoch-aligned slots, like the in-process timer and /cron/run-schedules.
+        // Checked against BullMQ 5.81.5 (getJobSchedulerEveryNextMillis.lua): a NEW `every`
+        // scheduler with no startDate/offset starts at `now` (runs at once) and then repeats every
+        // N ms from there, i.e. slots are NOT epoch-aligned by default. With startDate it starts
+        // at max(startDate, now); passing the next aligned slot makes the derived offset 0, so all
+        // later slots (prev + every, and BullMQ's catch-up) stay aligned.
+        every = intervalMs(cfg);
+        const old = existing.find((s) => s.key === key);
+        // startDate is only read when the scheduler has no previous slot. An existing scheduler
+        // with the same `every` keeps its old (unaligned) slots on upsert, so drop and re-add it.
+        if (old && old.every === every && typeof old.next === 'number' && old.next % every !== 0) await this.queue.removeJobScheduler(key);
+        repeat = { every, startDate: intervalSlotAfter(every, Date.now()) };
       } else if (cfg.mode === 'once') {
         const at = nextRun(cfg, Date.now());
         if (at === null) {
@@ -141,7 +151,7 @@ export class BullScheduler implements Scheduler {
       }
       await this.queue.upsertJobScheduler(key, repeat, {
         name: 'fire',
-        data: { workflowId, nodeId: node.id },
+        data: { workflowId, nodeId: node.id, everyMs: every },
         opts: { removeOnComplete: 100, removeOnFail: 500 },
       });
     }
@@ -151,8 +161,8 @@ export class BullScheduler implements Scheduler {
     this.worker = new Worker(
       SCHEDULE_QUEUE,
       async (job) => {
-        const scheduledFor = new Date(job.timestamp + (job.opts.delay ?? 0)).toISOString();
-        await fire(job.data.workflowId, job.data.nodeId, scheduledFor, `sched:${job.id}`);
+        const o = bullJobOccurrence(job);
+        await fire(job.data.workflowId, job.data.nodeId, o.scheduledFor, o.key);
       },
       { connection: this.connection, concurrency: 5 },
     );
